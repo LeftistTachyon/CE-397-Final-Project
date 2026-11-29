@@ -37,7 +37,6 @@ import weather_data as WD       # noqa: E402
 DATASET = "ERA5 reanalysis (ECMWF / Copernicus Climate Change Service), hourly, 0.25 degree, via the Open-Meteo archive API"
 SOURCE = "ERA5 reanalysis (ECMWF / Copernicus), retrieved from the Open-Meteo historical weather API"
 PLAN = {   # case -> file, grid size (degrees), design year
-    "memphis": dict(file="memphis_case.json.gz", res=0.25, design_year=2023),
     "serc": dict(file="serc_reduced_case.json.gz", res=1.0, design_year=2023),
 }
 RECORD_START = "2000-01-01"
@@ -107,9 +106,6 @@ def download(out_dir: Path) -> None:
             win = record[(record.index >= r.start) & (record.index <= r.end)]
             if len(win):
                 events[r.id] = win.idxmin() if r.kind == "cold" else win.idxmax()
-        hot = record.idxmax()
-        if hot not in events.values():
-            events["hottest_on_record"] = hot
         spells = WD.design_spells(record[str(plan["design_year"])], n, exclude=list(events.values()))
         todo = [(f"design:{s}", d, n) for s, d in spells.items()] + [(f"event:{e}", d, 1) for e, d in events.items()]
         windows = {}

@@ -1,21 +1,36 @@
 @echo off
-rem One-command launcher for Windows:  run_web.bat [port]
-rem Creates a private virtual environment in .venv, installs the 3 packages the website needs, runs the tests,
-rem and starts the server at http://localhost:PORT (default 8000).
+rem One-command launcher for Windows: double-click this file, or run  run_web.bat [port]
+rem Creates a private Python environment in .venv, installs numpy / pandas / scipy, runs the tests,
+rem and starts the website at http://localhost:PORT (default 8000). The window stays open so you can read any error.
 cd /d "%~dp0"
 set PORT=%1
 if "%PORT%"=="" set PORT=8000
 where python >nul 2>nul
 if errorlevel 1 goto nopython
-if not exist .venv python -m venv .venv
-call .venv\Scripts\activate.bat
-python -m pip install --quiet --upgrade pip
-python -m pip install --quiet -r requirements-web.txt
-echo Running quick self-test ...
-python tests\test_core.py
-echo Starting website on http://localhost:%PORT%  - press Ctrl+C to stop
-python web\server.py --port %PORT%
-goto :eof
+if exist .venv\Scripts\python.exe goto haveenv
+echo [1/4] Creating a private Python environment in .venv ...
+python -m venv .venv
+if errorlevel 1 goto failed
+:haveenv
+echo [2/4] Installing numpy, pandas and scipy. The first time this takes a few minutes; progress is shown below.
+.venv\Scripts\python.exe -m pip install --disable-pip-version-check -r requirements-web.txt
+if errorlevel 1 goto failed
+echo [3/4] Running the self-test, about 30 seconds ...
+.venv\Scripts\python.exe tests\test_core.py
+if errorlevel 1 goto failed
+echo.
+echo [4/4] Starting the website. Open  http://localhost:%PORT%  in your browser.
+echo       Keep this window open while you use it. Press Ctrl+C here to stop.
+echo.
+.venv\Scripts\python.exe web\server.py --port %PORT%
+goto end
 :nopython
-echo python not found - install Python 3.9 or newer from python.org and tick "Add python.exe to PATH"
-exit /b 1
+echo Python was not found. Install Python 3.9 or newer from python.org and tick "Add python.exe to PATH",
+echo or open "Anaconda Prompt" from the Start menu and run this file from there.
+goto end
+:failed
+echo.
+echo Something went wrong in the step above. Copy the text in this window and send it over.
+:end
+echo.
+pause

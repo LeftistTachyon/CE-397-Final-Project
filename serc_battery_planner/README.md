@@ -180,27 +180,28 @@ downloaded when the program runs, so every teammate gets the same answer on any 
 
 On the website set **Weather data** to "Real past weather events" and tick the events to include. On the command line:
 ```bash
-python run_pipeline.py --case memphis --step-h 3 --weather events                                # Elliott + 2012 heat wave
-python run_pipeline.py --case memphis --step-h 3 --weather events --weather-events all
-python run_pipeline.py --case serc    --step-h 3 --weather events --weather-events elliott2022,pv2014
+python run_pipeline.py --case serc --step-h 3 --weather events                                   # Elliott + 2012 heat wave
+python run_pipeline.py --case serc --step-h 3 --weather events --weather-events all
+python run_pipeline.py --case serc --step-h 3 --weather events --weather-events elliott2022,pv2014
 ```
 
 **Why past events and not live weather.** Batteries are sited for decades, so the question is which conditions the grid
 must survive, not what the weather is today. Real past events give conditions that are known to have happened, come
 with published reliability reports to check against, and can be weighted by how often they occurred.
 
-**What is bundled** (`data/weather_events/<case>.npz`, `.json`, `_record.csv`)
+**What is bundled** (`data/weather_events/serc.npz`, `serc.json`, `serc_record.csv`). Real weather is bundled for the
+Southeast / SERC backbone case only; the Memphis case keeps the stylised days.
 
-| | Memphis area case | SERC backbone case |
-|---|---|---|
-| Weather cells | 250 cells, 0.25 degree (about 28 km, county scale) | 165 cells, 1 degree (about 111 km) |
-| Design days | hottest, coldest and median 5-day spell of 2023 | same |
-| Past events | 7 (one real day each) | 6 |
-| Frequency record | daily mean temperature at the load centre, 2000 to 2025 | same |
+| | Southeast / SERC backbone case |
+|---|---|
+| Weather cells | 165 cells, 1 degree (about 111 km) |
+| Design days | hottest, coldest and median 5-day spell of 2023 |
+| Past events | 6 (one real day each) |
+| Frequency record | daily mean temperature at the load centre (33.35 N, 84.10 W), 2000 to 2025 |
 
 Every substation, plant and line uses the weather of the cell it sits in. All data is the ERA5 reanalysis (ECMWF /
-Copernicus Climate Change Service), hourly, 0.25 degree, retrieved through the Open-Meteo historical weather API on
-2026-11-29: temperature at 2 m, global horizontal irradiance, wind speed at 100 m.
+Copernicus Climate Change Service), hourly, sampled on a 1 degree grid, retrieved through the Open-Meteo historical
+weather API on 2026-11-29: temperature at 2 m, global horizontal irradiance, wind speed at 100 m.
 
 **The events and their sources** (`data/historic_events.csv`). The day modelled is the coldest (or hottest) day of the
 reported window at the case's load centre.
@@ -213,7 +214,6 @@ reported window at the case's load centre.
 | Winter Storm Elliott | 21-26 Dec 2022 | FERC, NERC and Regional Entity staff report (2023) |
 | Winter Storms Gerri and Heather | 10-17 Jan 2024 | FERC and NERC system performance review (2024) |
 | Late June / early July 2012 heat wave | 28 Jun-8 Jul 2012 | NOAA National Weather Service |
-| Hottest day in the record (Memphis case) | 3 Aug 2011 | identified from the ERA5 data itself, not an event report |
 
 Hurricanes Helene, Michael, Irma and Ian are listed in the same file but not offered: their outages came from wind, tree
 and flood damage to poles, lines and substations, and this model has no equipment damage in it.
@@ -240,10 +240,9 @@ the event's season, so the year still adds up to 365 days. `--weather-event-days
 **Seeing that the weather is in the model.** The results page shows a table, "Real weather used in this run, and what it
 changed": for every day, solar and wind energy against the built-in profile, peak demand and available gas and coal
 capacity against the built-in day, and the line-rating range. The "weather layer" menu above the map colours every cell.
-Weather only changes the battery answer when the grid is short of power or congested. With Base growth the Memphis case
-is neither, so no weather option builds batteries there; use a higher-growth scenario to see the effect.
+Weather only changes the battery answer when the grid is short of power or congested.
 
-**Limits to state in a write-up.** ERA5 is a reanalysis on a 28 km grid, not a station record. Every response slope is a
+**Limits to state in a write-up.** ERA5 is a reanalysis, not a station record, and it is sampled here every 111 km. Every response slope is a
 round placeholder in `config.WEATHER`, not a fitted value; fit the demand slopes to EIA-930 load against temperature
 before quoting results. A 26-year record cannot pin down the frequency of a once-in-decades day; treat the weights as
 orders of magnitude. One day per event is modelled, not the whole multi-day event, so fuel and storage depletion across
