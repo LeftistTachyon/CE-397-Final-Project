@@ -51,10 +51,12 @@ GEOCODE_URL = "https://geocoding-api.open-meteo.com/v1/search"
 SOURCE = "Open-Meteo historical weather API (ERA5 reanalysis)"
 ROOT = Path(__file__).resolve().parent
 CACHE_DIR = ROOT / "data" / "weather_cache"
+BUNDLE_DIR = ROOT / "data" / "weather_events"        # real past-event weather shipped with the project (no download)
 EVENTS_CSV = ROOT / "data" / "historic_events.csv"
 COLS = ["temp_c", "ghi_wm2", "wind_ms"]
 MONTH_SEASON = {12: "winter", 1: "winter", 2: "winter", 6: "summer", 7: "summer", 8: "summer", 9: "summer"}
-PICKS = {"design": "Design days only (typical hot, cold and mild spell)",
+PICKS = {"events": "Design days + the past events you select (bundled real data)",
+         "design": "Design days only (typical hot, cold and mild spell)",
          "record": "Design days + the coldest and hottest day on record",
          "date": "Design days + a past event you choose"}
 GRID_CHOICES = (0.25, 0.5, 1.0)          # degrees; 0.25 is the ERA5 grid itself
@@ -157,6 +159,30 @@ def fetch_range(lats, lons, start, end, offset_h: int, what: str = "weather") ->
         for d in data:
             df = parse_open_meteo(d, offset_h=offset_h)
             out.append(df[(df.index >= start) & (df.index < end + pd.Timedelta(days=1))])
+    return out
+
+
+def _fetch_raw(lats, lons, start, end, what: str = "weather") -> dict:
+    """Raw GMT hours for many points, start..end inclusive, as int16 arrays (points, hours): T (deg C x10),
+    G (W/m2), W (m/s x10). The storage format of the bundled past-event weather (tools/build_weather_bundle.py)."""
+    lats, lons = np.round(np.atleast_1d(lats).astype(float), 3), np.round(np.atleast_1d(lons).astype(float), 3)
+    start, end = pd.Timestamp(start).normalize(), pd.Timestamp(end).normalize()
+    hours = (int((end - start).days) + 1) * 24
+    out = {v: np.empty((len(lats), hours), np.int16) for v in "TGW"}
+    for i in range(0, len(lats), BATCH):
+        _progress(f"Downloading {what}: {min(i + BATCH, len(lats))} of {len(lats)} weather points…")
+        data = _get_json(ARCHIVE_URL, {
+            "latitude": ",".join(f"{x:g}" for x in lats[i:i + BATCH]), "longitude": ",".join(f"{x:g}" for x in lons[i:i + BATCH]),
+            "start_date": str(start.date()), "end_date": str(end.date()),
+            "models": "era5", "wind_speed_unit": "ms", "hourly": "temperature_2m,shortwave_radiation,wind_speed_100m"})
+        data = data if isinstance(data, list) else [data]
+        for j, d in enumerate(data):
+            h = d["hourly"]
+            if len(h["time"]) != hours:
+                raise WeatherError("Unexpected reply from the weather service (wrong number of hours).")
+            out["T"][i + j] = np.round(np.asarray(h["temperature_2m"], float) * 10)
+            out["G"][i + j] = np.round(np.asarray(h["shortwave_radiation"], float))
+            out["W"][i + j] = np.round(np.asarray(h["wind_speed_100m"], float) * 10)
     return out
 
 
@@ -437,6 +463,35 @@ def event_frequency(record: pd.Series, day, kind: str | None = None) -> dict:
     return dict(kind=kind, mean_c=round(m, 1), n_days=n, years=round(years, 1), days_per_year=max(n, 1) / years)
 
 
+def _binned_events(record: pd.Series, event_list: list) -> list:
+    """[(key, day, frequency dict)] for several selected past events. Each event's weight is the number of record days
+    at least as severe as it, MINUS those already claimed by a more severe selected event of the same kind, so
+    selecting several cold events never counts the same days twice."""
+    out, seen = [], set()
+    for kind in ("cold", "hot"):
+        sel = []
+        for e in event_list:
+            d = pd.Timestamp(e["day"]).normalize()
+            if d in seen or d not in record.index:
+                if d not in record.index:
+                    raise WeatherError(f"{d.date()} is not in the temperature record.")
+                continue
+            k = e.get("kind") if e.get("kind") in ("cold", "hot") else ("cold" if record[d] < C.WEATHER["balance_temp_c"] else "hot")
+            if k == kind:
+                sel.append((e, d, event_frequency(record, d, kind)))
+                seen.add(d)
+        sel.sort(key=lambda x: x[2]["n_days"])                 # most severe (fewest days as severe) first
+        claimed = 0
+        for e, d, f in sel:
+            f["bin_days"] = max(f["n_days"] - claimed, 1)
+            claimed = max(claimed, f["n_days"])
+            f["days_per_year"] = f["bin_days"] / f["years"]
+            f["name"], f["source"] = e.get("name"), e.get("source")
+            out.append((str(e["id"]), d, f))
+    order = {str(e["id"]): i for i, e in enumerate(event_list)}
+    return sorted(out, key=lambda x: order[x[0]])
+
+
 def named_events() -> pd.DataFrame:
     """Past events with sources (data/historic_events.csv). `modelled` = this LP can represent the mechanism."""
     if not EVENTS_CSV.exists():
@@ -494,12 +549,14 @@ def record_events(record: pd.Series, top: int = 6, gap_days: int = 5) -> dict:
 # ---------------------------------------------------------------------------
 def build_weather_profiles(src, year: int | None = None, pick: str = "design", date: str | None = None, step_h: int = 1,
                            event_days: float | None = None, line_ratings: bool = True, cell_of_node=None,
-                           meta: dict | None = None) -> tuple[dict, dict]:
+                           meta: dict | None = None, event_list: list | None = None, spells: dict | None = None) -> tuple[dict, dict]:
     """Turn real weather into the planner's days.
 
     src           OpenMeteoSource or FrameSource (has .cells, .ref_year, .window, .record)
     cell_of_node  (N,) weather cell of every network node (default: src.cells["cell"])
     event_days    days per year an event day stands for; None = measured from the record
+    event_list    with pick="events": [dict(id, day, kind, name, source)], the past events to add as extra days
+    spells        {season: first day of its design spell}; None = pick them from the weather year
 
     Returns (custom, info). `custom` goes to weather.build_profiles(custom=...); its keys are the day names to put in
     Scenario.seasons. `info` is a JSON-ready record of exactly which days and numbers were used."""
@@ -511,11 +568,14 @@ def build_weather_profiles(src, year: int | None = None, pick: str = "design", d
     cell_of_node = np.asarray(cells["cell"] if cell_of_node is None else cell_of_node, int)
     wts = cells["w"] / cells["w"].sum()
     n = int(C.WEATHER["design_spell_days"])
-    daily = _daily_mean(src.ref_year(year))
+    daily = None if spells is not None else _daily_mean(src.ref_year(year))
 
     # ---- which real days are added as events, and how much each counts
     events = []                                              # (key, day, frequency dict)
-    if pick != "design":
+    if pick == "events":
+        record = src.record()
+        events = _binned_events(record, event_list or [])
+    elif pick != "design":
         record = src.record()
         if pick == "record":
             for key, kind, d in (("cold_event", "cold", record.idxmin()), ("heat_event", "hot", record.idxmax())):
@@ -538,7 +598,9 @@ def build_weather_profiles(src, year: int | None = None, pick: str = "design", d
         if event_days is not None:
             f["days_per_year"] = float(min(max(event_days, 0.01), 30.0))
         f["days_per_year"] = float(min(f["days_per_year"], 30.0))
-    spells = design_spells(daily, n, exclude=[d for _, d, _ in events])    # an event day is never part of a design spell
+    if spells is None:
+        spells = design_spells(daily, n, exclude=[d for _, d, _ in events])    # an event day is never part of a design spell
+    spells = {s: pd.Timestamp(d).normalize() for s, d in spells.items()}
 
     # ---- weather at every cell on those days
     def cell_day(wx):                                        # dict of (C, ndays, 24) -> dict of (C, 24): the mean day
@@ -585,15 +647,18 @@ def build_weather_profiles(src, year: int | None = None, pick: str = "design", d
     for key, d, f in events:
         wx = {c: v[:, 0, :] for c, v in src.window(d, 1, f"the event day {d.date()}").items()}
         hit = names[(names.start - pd.Timedelta(days=1) <= d) & (d <= names.end + pd.Timedelta(days=1))]
-        nm = f"{hit.name.iloc[0]}, " if len(hit) else ""
+        name = f.get("name") or (str(hit.name.iloc[0]) if len(hit) else None)
+        source = f.get("source") or (str(hit.source.iloc[0]) if len(hit) else None)
+        nm = f"{name}, " if name else ""
         yrs = f["years"]
         basis = (f"{f['n_days']} day(s) at least this {f['kind']} in {yrs:g} years of record" if event_days is None
                  else f"set by hand; the record has {f['n_days']} day(s) at least this {f['kind']} in {yrs:g} years")
+        if event_days is None and f.get("bin_days", f["n_days"]) != f["n_days"]:
+            basis += f"; {f['bin_days']} of them counted here, the rest under a more severe selected event"
         custom[key], info_days[key] = day_record(
             _season_of(d), wx, f"{nm}{d.date()} (actual day)", f["days_per_year"], True,
             dict(date=str(d.date()), kind=f["kind"], record_mean_c=f["mean_c"], record_n_days=f["n_days"], record_years=yrs,
-                 measured_days_per_year=f["measured_days_per_year"], frequency_basis=basis,
-                 source=(str(hit.source.iloc[0]) if len(hit) else None)))
+                 measured_days_per_year=f["measured_days_per_year"], frequency_basis=basis, name=name, source=source))
     info = dict(source=src.label, pick=pick, pick_label=PICKS[pick], step_h=step_h, line_ratings=bool(line_ratings),
                 order=list(custom), days=info_days, n_points=int(len(cells["lat"])), res=float(cells["res"]),
                 cells=dict(lat=r3(cells["lat"], 3), lon=r3(cells["lon"], 3)),
@@ -645,3 +710,107 @@ def past_events_for_case(case: dict, lat: float | None = None, lon: float | None
     out.update(lat=src.ref_lat, lon=src.ref_lon)
     _progress("")
     return out
+
+
+# ---------------------------------------------------------------------------
+# Bundled past-event weather (data/weather_events): real data shipped with the project, nothing downloads at run time
+# ---------------------------------------------------------------------------
+class BundleSource:
+    """Real hourly weather for a case's design spells and past events, read from data/weather_events/<case>.npz.
+
+    Files per case (written by tools/build_weather_bundle.py, or the one-off browser fetch recorded in <case>.json):
+      <case>.npz          lat, lon of the weather cells; T__/G__/W__<window> int16 arrays (cells, hours), GMT hours:
+                          temperature x10 (deg C), irradiance (W/m2), 100 m wind speed x10 (m/s)
+      <case>.json         what each window is (design spell or event day), the reference point, source, fetch date
+      <case>_record.csv   daily mean temperature at the reference point, 2000 onward (for event frequencies)"""
+
+    def __init__(self, case_name: str, case: dict | None = None, folder: Path | str | None = None):
+        folder = Path(folder) if folder else BUNDLE_DIR
+        f = folder / f"{case_name}.json"
+        if not f.exists():
+            raise WeatherError(f"No bundled past-event weather for the case {case_name!r} (looked for {f.name} in data/weather_events).")
+        self.meta = json.loads(f.read_text())
+        self.z = np.load(folder / f"{case_name}.npz")
+        rec = pd.read_csv(folder / f"{case_name}_record.csv", parse_dates=["date"])
+        self._record = pd.Series(rec.tmean_c.to_numpy(float), index=pd.DatetimeIndex(rec.date))
+        self.offset_h = int(self.meta["utc_offset_h"])
+        self.label = self.meta["source"]
+        self.record_years = (int(self._record.index[0].year), int(self._record.index[-1].year))
+        lat, lon = self.z["lat"].astype(float), self.z["lon"].astype(float)
+        self.cells = dict(cell=np.zeros(0, int), lat=lat, lon=lon, w=np.ones(len(lat)), res=float(self.meta["res"]))
+        if case is not None:
+            self.attach(case)
+
+    def attach(self, case: dict) -> "BundleSource":
+        """Give every node of the case its weather cell in the bundle."""
+        n, res = case["nodes"], self.cells["res"]
+        key = {(int(round(a / res)), int(round(b / res))): i for i, (a, b) in enumerate(zip(self.cells["lat"], self.cells["lon"]))}
+        try:
+            cell = np.array([key[(int(round(a / res)), int(round(b / res)))] for a, b in zip(n.lat, n.lon)], int)
+        except KeyError:
+            raise WeatherError("The bundled weather does not cover every substation of this case; rebuild it with "
+                               "tools/build_weather_bundle.py.") from None
+        w = np.bincount(cell, weights=np.asarray(case["load_mw"], float).clip(min=0), minlength=len(self.cells["lat"])) + 1e-9
+        self.cells = dict(self.cells, cell=cell, w=w)
+        return self
+
+    def record(self) -> pd.Series:
+        return self._record
+
+    def spells(self) -> dict:
+        return {k.split(":", 1)[1]: pd.Timestamp(w["first_day"]) for k, w in self.meta["windows"].items() if k.startswith("design:")}
+
+    def window(self, start, ndays: int, what: str = "") -> dict:
+        """{var: (cells, ndays, 24)} in local standard time, hour-beginning, from the stored GMT hours.
+        Same conversion as parse_open_meteo: shift by the UTC offset; irradiance is labelled at the end of its hour."""
+        start = pd.Timestamp(start).normalize()
+        for key, w in self.meta["windows"].items():
+            first = pd.Timestamp(w["first_day"])
+            if first <= start and start + pd.Timedelta(days=ndays - 1) <= first + pd.Timedelta(days=int(w["days"]) - 1):
+                i0 = int((start - pd.Timestamp(w["start_gmt"])).days) * 24 - self.offset_h     # GMT index of local 00:00
+                sl, sg = slice(i0, i0 + 24 * ndays), slice(i0 + 1, i0 + 1 + 24 * ndays)
+                shape = (-1, ndays, 24)
+                return dict(temp_c=(self.z["T__" + key][:, sl] / 10.0).reshape(shape),
+                            ghi_wm2=self.z["G__" + key][:, sg].astype(float).reshape(shape),
+                            wind_ms=(self.z["W__" + key][:, sl] / 10.0).reshape(shape))
+        raise WeatherError(f"{start.date()} is not one of the bundled days.")
+
+    def events(self) -> list[dict]:
+        """The bundled past events for this case, each with its day, sourced description and measured frequency."""
+        names = named_events().set_index("id") if "id" in named_events().columns else pd.DataFrame()
+        out = []
+        for key, w in self.meta["windows"].items():
+            if not key.startswith("event:"):
+                continue
+            eid = key.split(":", 1)[1]
+            row = names.loc[eid] if eid in names.index else None
+            kind = str(row.kind) if row is not None and str(row.kind) in ("cold", "hot") else None
+            f = event_frequency(self._record, w["first_day"], kind)
+            out.append(dict(id=eid, day=w["first_day"], kind=f["kind"], mean_c=f["mean_c"], n_days=f["n_days"], years=f["years"],
+                            days_per_year=round(f["days_per_year"], 3),
+                            name=str(row["name"]) if row is not None else eid, source=str(row.source) if row is not None else None,
+                            note=str(row.note) if row is not None else "", window=[str(row.start.date()), str(row.end.date())] if row is not None else None))
+        return sorted(out, key=lambda e: e["day"])
+
+
+def bundle_available(case_name: str) -> bool:
+    return (BUNDLE_DIR / f"{case_name}.json").exists() and (BUNDLE_DIR / f"{case_name}.npz").exists()
+
+
+def bundled_profiles(case: dict, case_name: str, events: list | None = None, step_h: int = 1, event_days: float | None = None,
+                     line_ratings: bool = True) -> tuple[dict, dict]:
+    """Profiles from the bundled real weather: the design days plus the selected past events (ids; None = all).
+    Returns (profiles, info); use `tuple(profiles)` as Scenario.seasons. Nothing is downloaded."""
+    src = BundleSource(case_name, case)
+    have = src.events()
+    ids = [e["id"] for e in have] if events is None else [str(x) for x in events]
+    unknown = [x for x in ids if x not in {e["id"] for e in have}]
+    if unknown:
+        raise WeatherError(f"Unknown past event(s): {', '.join(unknown)}. Bundled for this case: {', '.join(e['id'] for e in have)}.")
+    chosen = [e for e in have if e["id"] in ids]
+    m = src.meta
+    meta = dict(cover=m["res"], lat=m["ref"][0], lon=m["ref"][1], year=m["design_year"], utc_offset_h=src.offset_h,
+                bundled=True, fetched=m.get("fetched"), dataset=m.get("dataset"))
+    custom, info = build_weather_profiles(src, m["design_year"], "events", None, step_h, event_days, line_ratings,
+                                          src.cells["cell"], meta, event_list=chosen, spells=src.spells())
+    return W.build_profiles("Normal weather", custom), info

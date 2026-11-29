@@ -345,6 +345,93 @@ def test_weather_varies_across_the_grid_in_the_model_inputs():
     assert len(info["cells"]["lat"]) == 79 and len(info["days"]["event"]["cells"]["temp_mean"]) == 79
 
 
+# ---------------------------------------------------------------------------
+# Bundled real past-event weather (data/weather_events). These tests read the shipped ERA5 data.
+# ---------------------------------------------------------------------------
+def _case(name):
+    import case_loader as CL
+    f = {"memphis": "memphis_case.json.gz", "serc": "serc_reduced_case.json.gz"}[name]
+    return CL.load_case(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "data", f))
+
+
+def test_bundled_weather_is_real_complete_and_offline():
+    """Both cases load their past-event weather from files, cover every substation, and never touch the network."""
+    import weather_data as WD
+
+    def no_network(*a, **k):
+        raise AssertionError("the bundled weather must not download anything")
+
+    real, WD._get_json = WD._get_json, no_network
+    try:
+        for name, n_cells, n_events in (("memphis", 250, 7), ("serc", 165, 6)):
+            case = _case(name)
+            src = WD.BundleSource(name, case)
+            assert len(src.cells["lat"]) == n_cells and len(src.cells["cell"]) == len(case["nodes"])
+            ev = src.events()
+            assert len(ev) == n_events and all(e["source"].startswith("https://") for e in ev)
+            assert src.record_years == (2000, 2025) and len(src.record()) > 9400
+            for s, d in src.spells().items():
+                w = src.window(d, 5)
+                assert w["temp_c"].shape == (n_cells, 5, 24) and WD._season_of(d) == s
+                assert w["ghi_wm2"][:, :, 0:4].max() < 5 and w["ghi_wm2"][:, :, 11:14].mean() > 150     # dark at night, light at noon
+                assert 0 <= w["wind_ms"].min() and w["wind_ms"].max() < 45
+            prof, info = WD.bundled_profiles(case, name, events=["elliott2022"], step_h=3)
+            assert list(prof) == ["summer", "winter", "shoulder", "elliott2022"] and info["n_points"] == n_cells
+            assert abs(sum(prof[k]["days"] for k in prof) - 365) < 1e-9
+    finally:
+        WD._get_json = real
+    mem = WD.BundleSource("memphis", _case("memphis"))
+    ell = mem.window("2022-12-23", 1)["temp_c"]
+    assert ell.min() < -15 and ell.max() < -5                    # Winter Storm Elliott: well below freezing all day, everywhere
+    assert mem.window(mem.spells()["summer"], 5)["temp_c"].max() > 33
+    assert abs(mem.record()["2022-12-23"] - (-14.3)) < 0.5      # the load-centre daily mean, as in the fetched record
+    try:
+        mem.window("2019-05-05", 1); raise AssertionError("a day that is not bundled was served")
+    except WD.WeatherError:
+        pass
+
+
+def test_bundled_events_never_count_the_same_days_twice():
+    """Memphis record: Uri is the coldest day (1 day that cold), Elliott next (2), the 2014 polar vortex after (4)."""
+    import weather_data as WD
+    case = _case("memphis")
+    by_id = {e["id"]: e for e in WD.BundleSource("memphis", case).events()}
+    assert (by_id["uri2021"]["n_days"], by_id["elliott2022"]["n_days"], by_id["pv2014"]["n_days"]) == (1, 2, 4)
+    prof, info = WD.bundled_profiles(case, "memphis", events=["pv2014", "elliott2022", "uri2021"])
+    yrs = info["days"]["uri2021"]["record_years"]
+    d = {k: prof[k]["days"] * yrs for k in ("uri2021", "elliott2022", "pv2014")}
+    assert abs(d["uri2021"] - 1) < 1e-6 and abs(d["elliott2022"] - 1) < 1e-6 and abs(d["pv2014"] - 2) < 1e-6   # 1 + 1 + 2 = 4 days
+    assert abs(sum(prof[k]["days"] for k in prof) - 365) < 1e-9
+    alone, _ = WD.bundled_profiles(case, "memphis", events=["pv2014"])
+    assert abs(alone["pv2014"]["days"] * yrs - 4) < 1e-6          # on its own it stands for all 4 days
+    hot, _ = WD.bundled_profiles(case, "memphis", events=["heat2012", "elliott2022"])
+    assert hot["heat2012"]["base"] == "summer" and hot["elliott2022"]["base"] == "winter"
+    try:
+        WD.bundled_profiles(case, "memphis", events=["no_such_event"]); raise AssertionError("unknown event accepted")
+    except WD.WeatherError:
+        pass
+
+
+def test_bundled_events_change_the_model_inputs():
+    """Elliott in the Memphis model: more demand, less gas capability, different line limits, real solar and wind."""
+    import weather_data as WD
+    case = _case("memphis")
+    prof, info = WD.bundled_profiles(case, "memphis", events=["elliott2022", "heat2012"], step_h=3)
+    inp = O.build_inputs(case, O.Scenario(year=2030, step_h=3, seasons=tuple(prof)), prof)
+    stock = O.build_inputs(case, O.Scenario(year=2030, step_h=3))
+    day = np.array([p[0] for p in inp.periods])
+    assert len(inp.periods) == 5 * 8 and abs(inp.weights.sum() - 8760) < 1e-6
+    assert np.allclose(inp.load[day == "summer"], stock.load[:8])                       # design days keep the calibrated demand
+    assert inp.load[day == "elliott2022"].sum() > 1.08 * inp.load[day == "winter"].sum()
+    assert inp.load[day == "heat2012"].sum() > 1.0 * inp.load[day == "summer"].sum()
+    fuel = inp.gens.fuel.to_numpy(); gas = fuel == "Natural Gas"; sol = fuel == "Solar"
+    assert inp.pmax[day == "elliott2022"][:, gas].sum() < 0.97 * inp.pmax[day == "winter"][:, gas].sum()
+    assert abs(inp.pmax[day == "summer"][:, sol].sum() / stock.pmax[:8][:, sol].sum() - 1) > 0.02    # real sun differs from the stylised curve
+    assert inp.limit_mult.shape == (40, inp.net.L)
+    assert inp.limit_mult[day == "elliott2022"].min() > inp.limit_mult[day == "heat2012"].max()   # cold lines carry more than hot ones
+    assert info["days"]["elliott2022"]["temp_max_c"] < 0 < info["days"]["heat2012"]["temp_min_c"]
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_"):

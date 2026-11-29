@@ -1,0 +1,86 @@
+{
+ "case": "memphis",
+ "res": 0.25,
+ "ref": [
+  35.75,
+  -89.81
+ ],
+ "utc_offset_h": -6,
+ "design_year": 2023,
+ "source": "ERA5 reanalysis (ECMWF / Copernicus), retrieved from the Open-Meteo historical weather API",
+ "dataset": "ERA5 reanalysis (ECMWF / Copernicus Climate Change Service), hourly, 0.25 degree, via the Open-Meteo archive API",
+ "fetched": "2026-11-29",
+ "units": {
+  "T": "temperature at 2 m, deg C x10",
+  "G": "global horizontal irradiance, W/m2, mean of the hour ENDING at the label",
+  "W": "wind speed at 100 m, m/s x10",
+  "time": "GMT, hour labels; local standard time = GMT + utc_offset_h"
+ },
+ "record": {
+  "variable": "daily mean temperature at 2 m at the reference point, deg C",
+  "start": "2000-01-01",
+  "end": "2025-12-31"
+ },
+ "windows": {
+  "design:summer": {
+   "start_gmt": "2023-08-21",
+   "first_day": "2023-08-22",
+   "days": 5,
+   "hours": 168
+  },
+  "design:winter": {
+   "start_gmt": "2023-01-29",
+   "first_day": "2023-01-30",
+   "days": 5,
+   "hours": 168
+  },
+  "design:shoulder": {
+   "start_gmt": "2023-04-07",
+   "first_day": "2023-04-08",
+   "days": 5,
+   "hours": 168
+  },
+  "event:pv2014": {
+   "start_gmt": "2014-01-05",
+   "first_day": "2014-01-06",
+   "days": 1,
+   "hours": 72
+  },
+  "event:sc2018": {
+   "start_gmt": "2018-01-15",
+   "first_day": "2018-01-16",
+   "days": 1,
+   "hours": 72
+  },
+  "event:uri2021": {
+   "start_gmt": "2021-02-15",
+   "first_day": "2021-02-16",
+   "days": 1,
+   "hours": 72
+  },
+  "event:elliott2022": {
+   "start_gmt": "2022-12-22",
+   "first_day": "2022-12-23",
+   "days": 1,
+   "hours": 72
+  },
+  "event:gerri_heather2024": {
+   "start_gmt": "2024-01-14",
+   "first_day": "2024-01-15",
+   "days": 1,
+   "hours": 72
+  },
+  "event:heat2012": {
+   "start_gmt": "2012-06-29",
+   "first_day": "2012-06-30",
+   "days": 1,
+   "hours": 72
+  },
+  "event:hottest_on_record": {
+   "start_gmt": "2011-08-02",
+   "first_day": "2011-08-03",
+   "days": 1,
+   "hours": 72
+  }
+ }
+}

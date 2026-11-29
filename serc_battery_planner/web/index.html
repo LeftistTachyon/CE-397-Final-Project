@@ -21,7 +21,9 @@ input[type=range]{width:100%}
 button{margin-top:16px;width:100%;padding:10px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:600 14px system-ui;cursor:pointer}
 button:disabled{opacity:.6;cursor:wait}
 button.mini{margin:0;width:auto;padding:7px 10px;font-weight:500;white-space:nowrap}button.mini.wide{width:100%;margin-top:6px;background:var(--bg);color:var(--ink);border:1px solid var(--line)}button.mini.on{background:var(--wx);color:#fff;border-color:var(--wx)}
-label.chk{display:flex;gap:6px;align-items:center;margin-top:10px}#wxReal .row{margin-top:4px}
+label.chk{display:flex;gap:6px;align-items:center;margin-top:10px}
+#wxevlist label{display:flex;gap:7px;align-items:flex-start;margin:7px 0 0;font-weight:400;color:var(--ink)}#wxevlist input{margin-top:3px}#wxevlist small{display:block;color:var(--mute)}
+td.up{color:var(--crit)}td.dn{color:var(--accent)}
 svg#map.pick{cursor:crosshair}.spark{vertical-align:middle}
 #status{margin-top:8px;font-size:12px;color:var(--mute);min-height:18px}
 .err{color:var(--crit)}
@@ -72,30 +74,15 @@ th:first-child,td:first-child{text-align:left}th:nth-child(2),td:nth-child(2),th
     <label>Maximum per site (MW)</label><input type="number" id="cap" value="300" min="10" max="2000" step="50">
     <h3>Weather &amp; fuel</h3>
     <label>Weather data</label>
-    <select id="wxmode"><option value="stylised">Built-in stylised days</option><option value="real">Real hourly weather across the map</option></select>
+    <select id="wxmode"><option value="stylised">Built-in stylised days</option><option value="events">Real past weather events</option></select>
     <div id="wxStyl"><label>Weather scenario</label><select id="stress"></select></div>
     <div id="wxReal" hidden>
-      <label>Weather coverage</label><select id="wxcover"></select>
-      <div class="note" id="wxcovernote" style="margin-top:4px"></div>
-      <div id="wxLoc" hidden>
-        <label>Location <small>(search, type coordinates, or pick on the map)</small></label>
-        <div class="row"><input type="text" id="wxq" placeholder="City or place name" aria-label="Place name"><button type="button" class="mini" id="wxfind">Find</button></div>
-        <select id="wxhits" hidden aria-label="Search results" style="margin-top:4px"></select>
-        <div class="row"><input type="number" id="wxlat" step="0.01" min="-90" max="90" placeholder="Latitude" aria-label="Latitude"><input type="number" id="wxlon" step="0.01" min="-180" max="180" placeholder="Longitude" aria-label="Longitude"></div>
-        <button type="button" class="mini wide" id="wxpick">Pick on map</button>
-      </div>
-      <label>Weather year <small>(for the design days)</small></label><select id="wxyear"></select>
-      <label>Days to model</label><select id="wxdays"></select>
-      <div id="wxdateRow" hidden>
-        <label>Past event</label>
-        <button type="button" class="mini wide" id="wxload" style="margin-top:0">Find the worst days on record here</button>
-        <select id="wxevents" hidden aria-label="Worst days on record" style="margin-top:6px"></select>
-        <label>Event date</label><input type="date" id="wxdate">
-        <div class="note" id="wxevnote"></div>
-      </div>
-      <div id="wxevRow" hidden><label>Event weight <small>(days per year; leave blank to measure it from the record)</small></label><input type="number" id="wxev" placeholder="measured from the record" min="0.01" max="30" step="0.1"></div>
+      <div class="note" id="wxsrc" style="margin-top:6px"></div>
+      <label>Past events to include <small>(each adds one real day)</small></label>
+      <div id="wxevlist"></div>
+      <label>Event weight <small>(days per year; blank = measured from the record)</small></label><input type="number" id="wxev" placeholder="measured from the record" min="0.01" max="30" step="0.1">
       <label class="chk"><input type="checkbox" id="wxlines" checked> Adjust line ratings for air temperature</label>
-      <div class="note">Hourly temperature, sunshine and wind from Open-Meteo (ERA5). Downloaded once, then kept in data/weather_cache. Needs internet the first time.</div>
+      <div class="note" id="wxskip"></div>
     </div>
     <label>Natural gas price ($/MMBtu)</label>
     <div class="row"><input type="range" id="gas" min="2" max="8" step="0.1" value="3.5"><output id="gasO">3.5</output></div>
@@ -128,7 +115,7 @@ th:first-child,td:first-child{text-align:left}th:nth-child(2),td:nth-child(2),th
       <div class="legend">
         <span><i style="background:var(--grid)"></i>under 60% loaded</span><span><i style="background:var(--warn)"></i>60–90%</span>
         <span><i style="background:var(--hot)"></i>90–100%</span><span><i style="background:var(--crit)"></i>over limit</span>
-        <span><b style="background:var(--accent)"></b>battery (size = MW)</span><span><b style="background:var(--dc);border-radius:2px"></b>new large load</span><span id="wxLegend" hidden><b style="background:var(--wx);border-radius:2px;transform:rotate(45deg)"></b>weather point</span><span id="wxLayerLegend" hidden><i style="width:70px;height:8px;background:linear-gradient(90deg,#2166ac,#92c5de,#e0e0e0,#f4a582,#b2182b)"></i><span id="wxLayerText">weather cell: mean air temperature</span></span>
+        <span><b style="background:var(--accent)"></b>battery (size = MW)</span><span><b style="background:var(--dc);border-radius:2px"></b>new large load</span><span id="wxLayerLegend" hidden><i style="width:70px;height:8px;background:linear-gradient(90deg,#2166ac,#92c5de,#e0e0e0,#f4a582,#b2182b)"></i><span id="wxLayerText">weather cell: mean air temperature</span></span>
       </div>
       <div class="note">Line colour = peak loading over the simulated days. Positions come from the substation coordinates in the PowerWorld case. The basemap needs an internet connection; choose “None” to work offline.</div>
     </div>
@@ -202,66 +189,23 @@ function initPanZoom() {
     VB.x = drag.vb.x - (e.clientX - drag.x) * sc; VB.y = drag.vb.y - (e.clientY - drag.y) * sc; applyVB();
   });
   svg.addEventListener("dblclick", resetView);
-  let down = null;
-  svg.addEventListener("mousedown", e => { down = {x: e.clientX, y: e.clientY}; });
-  svg.addEventListener("click", e => {             // "Pick on map": a click (not a drag) sets the weather location
-    if (!picking || !P || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
-    const p = svgPt(e), [lat, lon] = unproj(p.x, p.y); setPicking(false); setWxPoint(lat, lon);
-  });
+
   const mid = () => ({x: VB.x + VB.w / 2, y: VB.y + VB.h / 2});
   $("zin").onclick = () => { const m = mid(); zoomAt(0.7, m.x, m.y); }; $("zout").onclick = () => { const m = mid(); zoomAt(1.4, m.x, m.y); }; $("zreset").onclick = resetView;
 }
-function unproj(x, y) {              // svg user units -> [lat, lon] (inverse Web-Mercator)
-  const wx = (x - P.pad) / P.S + P.wx0, wy = (y - P.pad) / P.S + P.wy0;
-  return [Math.atan(Math.sinh(Math.PI * (1 - 2 * wy))) * 180 / Math.PI, wx * 360 - 180];
-}
-const wxReal = () => $("wxmode").value === "real";
-const wxSingle = () => $("wxcover").value === "single";
-let picking = false;
-function setPicking(on) { picking = on; $("wxpick").classList.toggle("on", on); $("wxpick").textContent = on ? "Click the map to set the location…" : "Pick on map"; $("map").classList.toggle("pick", on); }
-function setWxPoint(lat, lon) { $("wxlat").value = (+lat).toFixed(2); $("wxlon").value = (+lon).toFixed(2); drawMap(); }
-function wxUI() {
-  const real = wxReal(), d = $("wxdays").value, single = wxSingle();
-  $("wxReal").hidden = !real; $("wxStyl").hidden = real; $("wxLegend").hidden = !(real && single); $("wxLoc").hidden = !single;
-  $("wxdateRow").hidden = d !== "date"; $("wxevRow").hidden = d === "design";
-  const g = META && META.weather.grids.find(x => String(x.res) === $("wxcover").value);
-  $("wxcovernote").textContent = g ? `Each substation, plant and line uses the weather of its own ${g.km} km cell${g.res === 0.25 ? " (the ERA5 grid, about county size)" : ""}. The first run downloads ${g.points} points, roughly ${Math.max(1, Math.ceil(g.points * 5 / 600))} min; after that it is instant.`
-    : "One point's weather is applied to the whole case.";
-  if (!real || !single) setPicking(false);
-  drawMap();
-}
+const wxReal = () => $("wxmode").value === "events";
 const freqText = d => d >= 1 ? `${d.toFixed(1)} days a year` : `about once in ${Math.round(1 / d)} years`;
-let pollT = 0;
-function pollProgress(on) {
-  clearInterval(pollT); if (!on) return;
-  pollT = setInterval(async () => { try { const p = await (await fetch("/api/progress")).json(); if (p.msg && $("status").className !== "err") $("status").textContent = p.msg; } catch (e) {} }, 1500);
+function wxUI() {
+  const real = wxReal();
+  $("wxReal").hidden = !real; $("wxStyl").hidden = real;
 }
-async function wxLoadEvents() {
-  const btn = $("wxload"), sel = $("wxevents"); btn.disabled = true; $("status").className = "";
-  $("status").textContent = `Reading the ${META.weather.record[0]}–${META.weather.record[1]} temperature record (first time: a minute or two)…`; pollProgress(true);
-  try {
-    let url = "/api/events?case=" + encodeURIComponent($("case").value);
-    if (wxSingle() && $("wxlat").value !== "" && $("wxlon").value !== "") url += `&lat=${+$("wxlat").value}&lon=${+$("wxlon").value}`;
-    const resp = await fetch(url), data = await resp.json(); if (!resp.ok) throw new Error(data.error || resp.statusText);
-    sel.innerHTML = ""; sel.add(new Option("Choose a past day…", ""));
-    for (const e of data.events) sel.add(new Option(`${e.date} · ${e.name ? e.name + " · " : ""}${e.rank ? (e.kind === "cold" ? "coldest" : "hottest") + " #" + e.rank + " · " : ""}mean ${e.mean_c} °C · ${freqText(e.days_per_year)}`, e.date));
-    sel.hidden = false;
-    $("wxevnote").textContent = `Worst days in ${data.years} years of record at ${data.lat}, ${data.lon}.` + (data.not_modelled.length ? ` Not offered: ${data.not_modelled.map(x => x.name).join(", ")}. Their outages came from physical damage to poles, lines and substations, which this model does not represent.` : "");
-    $("status").textContent = "";
-  } catch (err) { $("status").className = "err"; $("status").textContent = "Error: " + err.message; }
-  pollProgress(false); btn.disabled = false;
-}
-async function wxFind() {
-  const q = $("wxq").value.trim(), hits = $("wxhits"); if (q.length < 2) return;
-  $("status").className = ""; $("status").textContent = "Searching…";
-  try {
-    const resp = await fetch("/api/geocode?q=" + encodeURIComponent(q)), data = await resp.json();
-    if (!resp.ok) throw new Error(data.error || resp.statusText);
-    hits.innerHTML = ""; for (const r of data.results) hits.add(new Option(`${r.name} (${r.lat}, ${r.lon})`, r.lat + "," + r.lon));
-    hits.hidden = !data.results.length;
-    if (data.results.length) { const r = data.results[0]; setWxPoint(r.lat, r.lon); $("status").textContent = ""; }
-    else $("status").textContent = "No place found with that name.";
-  } catch (err) { $("status").className = "err"; $("status").textContent = "Error: " + err.message; }
+function wxFill(w) {                  // the bundled past events for this case (from /api/meta; nothing is downloaded)
+  const opt = $("wxmode").querySelector('option[value="events"]');
+  opt.disabled = !w.available; opt.textContent = w.available ? "Real past weather events" : "Real past weather events (not bundled for this case)";
+  if (!w.available) { $("wxmode").value = "stylised"; $("wxevlist").innerHTML = ""; return; }
+  $("wxsrc").textContent = `Real hourly weather stored with the program (no download): ${w.points} weather cells about ${w.km} km apart. Design days come from ${w.design_year}; the past events below are extra days. ${w.source}.`;
+  $("wxevlist").innerHTML = w.events.map(e => `<label><input type="checkbox" class="wxevent" value="${esc(e.id)}"${e.default ? " checked" : ""}><span>${esc(e.name)} · ${e.day}<small>daily mean ${e.mean_c} °C at the load centre · ${e.n_days} day${e.n_days === 1 ? "" : "s"} this ${e.kind === "cold" ? "cold" : "hot"} in ${Math.round(e.years)} years (${freqText(e.days_per_year)})${e.source ? ` · <a href="${esc(e.source)}" target="_blank" rel="noopener">source</a>` : ""}</small></span></label>`).join("");
+  $("wxskip").textContent = w.not_modelled.length ? `Not offered: ${w.not_modelled.map(x => x.name).join(", ")}. Their outages came from physical damage to poles, lines and substations, which this model does not represent.` : "";
 }
 const T_STOPS = [[0, [33, 102, 172]], [.25, [146, 197, 222]], [.5, [224, 224, 224]], [.75, [244, 165, 130]], [1, [178, 24, 43]]];
 function tempColour(f) {             // f in 0..1 across that day's range on the map: blue = coldest cell, red = warmest
@@ -331,11 +275,6 @@ function drawMap() {
       c.addEventListener("mousemove", e => showTip(e, `<b>${esc(n.name)}</b> (${esc(n.state)})<br>${n.kv} kV · load ${fmt(n.load)} MW`)); c.addEventListener("mouseleave", hideTip);
     }
   }
-  if (wxReal() && wxSingle() && $("wxlat").value !== "" && $("wxlon").value !== "") {
-    const [x, y] = proj(+$("wxlat").value, +$("wxlon").value);
-    const m = el("rect", {x: x - 6, y: y - 6, width: 12, height: 12, transform: `rotate(45 ${x} ${y})`, fill: "var(--wx)", stroke: "var(--panel)", "stroke-width": 2}, svg);
-    m.addEventListener("mousemove", e => showTip(e, `<b>Weather point</b><br>${(+$("wxlat").value).toFixed(2)}, ${(+$("wxlon").value).toFixed(2)}<br>Hourly weather here is applied to the whole case.`)); m.addEventListener("mouseleave", hideTip);
-  }
   if (RES) {
     if ($("showDC").checked) for (const d of RES.large_loads) {
       const [x, y] = proj(d.lat, d.lon), s = 5 + Math.min(10, Math.sqrt(d.mw) / 2.2);
@@ -378,14 +317,15 @@ function renderResults() {
   }
   if (r.weather) {
     const w = r.weather, pc = x => (x >= 1 ? "+" : "−") + Math.abs((x - 1) * 100).toFixed(0) + "%";
+    const cls = x => x == null || Math.abs(x - 1) < 0.005 ? "" : x > 1 ? ' class="up"' : ' class="dn"';
     const spark = a => { const lo = Math.min(...a), hi = Math.max(...a), sp = (hi - lo) || 1; return `<svg class="spark" width="72" height="18" viewBox="0 0 72 18" aria-hidden="true"><polyline fill="none" stroke="var(--wx)" stroke-width="1.5" points="${a.map((v, i) => (1 + i * 70 / 23).toFixed(1) + "," + (16 - (v - lo) / sp * 14).toFixed(1)).join(" ")}"/></svg>`; };
-    const cover = w.n_points > 1 ? `${w.n_points} weather points, about ${Math.round(w.res * 111)} km apart` : (w.lat == null ? "one weather table" : `one location (${w.lat}, ${w.lon})`);
-    h += `<div class="card" style="margin-top:12px"><b>Weather used in this run</b><div class="note" style="margin-top:2px">${cover} · design days from ${w.year} · ${esc(w.source)}</div><div class="tablewrap"><table>
-      <tr><th>Day</th><th>Days/yr</th><th>Air temp °C${w.n_points > 1 ? " (across the map)" : ""}</th><th>24 h</th><th>Solar peak</th><th>Wind mean</th><th>Demand</th><th>Gas / coal</th><th>Line rating</th></tr>`;
+    h += `<div class="card" style="margin-top:12px"><b>Real weather used in this run, and what it changed</b><div class="note" style="margin-top:2px">${w.n_points} weather cells about ${Math.round(w.res * 111)} km apart · ${esc(w.source)}</div><div class="tablewrap"><table>
+      <tr><th>Day</th><th>Days/yr</th><th>Air temp °C (across the map)</th><th>24 h</th><th>Solar energy vs built-in</th><th>Wind energy vs built-in</th><th>Peak demand GW (built-in)</th><th>Gas + coal available GW (built-in)</th><th>Line rating</th></tr>`;
     for (const k of w.order) { const d = w.days[k];
-      h += `<tr><td>${esc(d.label)}${d.is_event ? `<div class="note" style="margin:0">${esc(d.frequency_basis)}; daily mean ${d.record_mean_c} °C at the reference point</div>` : ""}</td><td>${d.days_per_year >= 10 ? fmt(d.days_per_year, d.days_per_year % 1 ? 1 : 0) : fmt(d.days_per_year, 2)}</td><td>${d.temp_min_c.toFixed(0)} to ${d.temp_max_c.toFixed(0)}</td><td>${spark(d.temp_c)}</td><td>${(d.solar_cf_peak * 100).toFixed(0)}%</td><td>${(d.wind_cf_mean * 100).toFixed(0)}%</td>
-        <td>${d.is_event ? "up to " + pc(d.load_factor_max) : "design"}</td><td>${d.is_event ? pc(d.gas_factor_min) + " / " + pc(d.coal_factor_min) : "design"}</td><td>${w.line_ratings ? pc(d.line_rating_min) + " to " + pc(d.line_rating_max) : "fixed"}</td></tr>`; }
-    h += `</table></div><div class="note">Every cell uses the same real dates, picked at the case's load centre (${w.lat == null ? "the table" : w.lat + ", " + w.lon}). Solar and wind limits and line ratings come straight from the hourly weather at each cell. Demand and gas / coal capability change only on event days, relative to the design day of the same season. An event day counts for as many days a year as the ${w.record ? w.record[0] + "–" + w.record[1] + " " : ""}record saw days at least that severe. ${w.n_points > 1 ? "Use the “weather layer” menu above the map to see each cell." : ""} The response slopes are assumptions in config.py (WEATHER).</div></div>`;
+      h += `<tr><td>${esc(d.label)}${d.is_event ? `<div class="note" style="margin:0">${esc(d.frequency_basis)}${d.source ? ` · <a href="${esc(d.source)}" target="_blank" rel="noopener">source</a>` : ""}</div>` : ""}</td><td>${d.days_per_year >= 10 ? fmt(d.days_per_year, d.days_per_year % 1 ? 1 : 0) : fmt(d.days_per_year, 2)}</td><td>${d.temp_min_c.toFixed(0)} to ${d.temp_max_c.toFixed(0)}</td><td>${spark(d.temp_c)}</td>
+        <td${cls(d.solar_vs_builtin)}>${d.solar_vs_builtin == null ? "–" : pc(d.solar_vs_builtin)}</td><td${cls(d.wind_vs_builtin)}>${d.wind_vs_builtin == null ? "–" : pc(d.wind_vs_builtin)}</td>
+        <td${cls(d.peak_demand_gw / d.builtin_peak_demand_gw)}>${d.peak_demand_gw.toFixed(1)} (${d.builtin_peak_demand_gw.toFixed(1)})</td><td${cls(d.thermal_gw / d.builtin_thermal_gw)}>${d.thermal_gw.toFixed(1)} (${d.builtin_thermal_gw.toFixed(1)})</td><td>${w.line_ratings ? pc(d.line_rating_min) + " to " + pc(d.line_rating_max) : "fixed"}</td></tr>`; }
+    h += `</table></div><div class="note">"Built-in" is the same day in the stylised profiles the program uses without real weather; event days are compared with the built-in day of their season. Every cell uses the same real dates. Solar, wind and line ratings come straight from the hourly weather at each cell. Demand and gas / coal capability change only on event days. An event day counts for as many days a year as the ${w.record ? w.record[0] + "–" + w.record[1] + " " : ""}record at the load centre (${w.lat}, ${w.lon}) saw days at least that severe. Weather only moves the battery answer when the grid is short of power or congested: with Base growth it usually is neither, so try a higher growth scenario to see the difference. Use the “weather layer” menu above the map to see each cell. Response slopes are assumptions in config.py (WEATHER).</div></div>`;
   }
   const yrs = r.demand_by_state, st = [...new Set(yrs.map(d => d.state))];
   const val = (y, s) => (yrs.find(d => d.year === y && d.state === s) || {}).peak_mw || 0;
@@ -409,16 +349,14 @@ async function run() {
   const body = {case: $("case").value, year: +$("year").value, growth: $("growth").value, battery_type: $("btype").value, total_mw: +$("total").value, site_cap_mw: +$("cap").value,
     stress: $("stress").value, gas_price: +$("gas").value, congestion_value: +$("cong").value, voll: +$("voll").value, coal_retire_mult: +$("coal").value, tx_growth_pct: +$("tx").value, step_h: +$("step").value};
   if ($("llm").dataset.touched) body.large_load_mult = +$("llm").value;
-  if (wxReal()) { Object.assign(body, {weather_mode: "real", stress: "Normal weather", wx_cover: $("wxcover").value, wx_year: +$("wxyear").value, wx_pick: $("wxdays").value,
-      wx_date: $("wxdate").value, wx_event_days: $("wxev").value === "" ? null : +$("wxev").value, wx_line_ratings: $("wxlines").checked});
-    if (wxSingle()) Object.assign(body, {wx_lat: $("wxlat").value === "" ? null : +$("wxlat").value, wx_lon: $("wxlon").value === "" ? null : +$("wxlon").value});
-    pollProgress(true); }
+  if (wxReal()) Object.assign(body, {weather_mode: "events", stress: "Normal weather", wx_events: [...document.querySelectorAll(".wxevent:checked")].map(x => x.value),
+    wx_event_days: $("wxev").value === "" ? null : +$("wxev").value, wx_line_ratings: $("wxlines").checked});
   try {
     const resp = await fetch("/api/run", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     const data = await resp.json(); if (!resp.ok) throw new Error(data.error || resp.statusText);
     RES = data; fillWxLayer(); renderResults(); setView("after"); $("status").textContent = `Done in ${data.solve_seconds}s.`;
   } catch (err) { $("status").className = "err"; $("status").textContent = "Error: " + err.message; }
-  pollProgress(false); btn.disabled = false;
+  btn.disabled = false;
 }
 
 function bindOut(id, out, f = x => x) { const i = $(id); const u = () => { $(out).textContent = f(i.value); }; i.addEventListener("input", u); u(); }
@@ -427,16 +365,11 @@ async function loadMeta(c) {
   const resp = await fetch("/api/meta?case=" + encodeURIComponent(c));
   const m = await resp.json(); if (!resp.ok) throw new Error(m.error || "could not load case");
   META = m; RES = null; if (m.has_map) setupProj(); renderResults(); fillWxLayer();
-  const cov = $("wxcover"); cov.innerHTML = "";
-  for (const g of m.weather.grids) cov.add(new Option(`Across the grid: ${g.points} points, ${g.km} km apart${g.res === 0.25 ? " (county scale)" : ""}`, g.res, false, g.res === m.weather.default_cover));
-  cov.add(new Option("One location for the whole case", "single", false, m.weather.default_cover === "single"));
-  $("wxevents").hidden = true; $("wxevnote").textContent = "";
+  wxFill(m.weather);
   $("total").value = m.defaults.total_mw; $("cap").value = m.defaults.site_cap_mw;
   let note = `${m.states.length} states · ${fmt(m.base_load_mw)} MW base load · ${m.nodes.length} nodes · ${m.lines.a.length} lines.`;
   if (m.has_map && m.direct_coord_share < 0.999) note += ` ${Math.round(m.direct_coord_share * 100)}% of nodes have exported coordinates; the rest are interpolated.`;
   if (!m.has_map) note += " No coordinates yet: results only, no map.";
-  if (m.weather.default_lat != null) { $("wxlat").value = m.weather.default_lat; $("wxlon").value = m.weather.default_lon; }
-  $("wxpick").hidden = !m.has_map;
   $("casenote").textContent = note; $("status").textContent = ""; setView("before"); updateTiles(); wxUI();
 }
 
@@ -446,17 +379,8 @@ async function init() {
   for (const g of first.growth_presets) $("growth").add(new Option(g, g, false, g === "Base"));
   for (const t of Object.keys(first.battery_types)) $("btype").add(new Option(t, t, false, t === "Li-ion LFP 4h"));
   for (const s of first.stress) $("stress").add(new Option(s, s));
-  for (const y of first.weather.years) $("wxyear").add(new Option(y, y, false, y === first.weather.default_year));
-  for (const [k, v] of Object.entries(first.weather.picks)) $("wxdays").add(new Option(v, k));
-  $("wxdate").max = first.weather.default_year + "-12-31"; $("wxdate").value = "2022-12-23";
-  for (const id of ["wxmode", "wxdays", "wxcover"]) $(id).addEventListener("change", wxUI);
-  $("wxload").addEventListener("click", wxLoadEvents);
-  $("wxevents").addEventListener("change", () => { if ($("wxevents").value) $("wxdate").value = $("wxevents").value; });
+  $("wxmode").addEventListener("change", wxUI);
   $("wxlayer").addEventListener("change", drawMap);
-  for (const id of ["wxlat", "wxlon"]) $(id).addEventListener("change", drawMap);
-  $("wxfind").addEventListener("click", wxFind); $("wxq").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); wxFind(); } });
-  $("wxhits").addEventListener("change", () => { const [a, b] = $("wxhits").value.split(","); setWxPoint(a, b); });
-  $("wxpick").addEventListener("click", () => setPicking(!picking));
   const bn = () => { const p = META.battery_types[$("btype").value]; $("bnote").textContent = `${p.duration_h} h · $${p.capex_per_kw}/kW + $${p.capex_per_kwh}/kWh · ${Math.round(p.round_trip_eff * 100)}% round-trip · ${p.life_years}-yr life (placeholder costs)`; };
   $("btype").addEventListener("change", bn); bn();
   $("case").addEventListener("change", async () => { try { await loadMeta($("case").value); } catch (e) { $("status").className = "err"; $("status").textContent = e.message; } });

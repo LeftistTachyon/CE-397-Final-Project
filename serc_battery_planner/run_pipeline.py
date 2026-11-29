@@ -100,7 +100,11 @@ def main():
     ap.add_argument("--no-interchange", action="store_true", help="old behaviour: fixed boundary flows")
     ap.add_argument("--step-h", type=int, default=1, help="time resolution in hours (1=hourly, 3=fast)")
     ap.add_argument("--stress", default="Normal weather", choices=list(__import__("weather").STRESS))
-    ap.add_argument("--weather", default="stylised", choices=["stylised", "real"], help="real = download real hourly weather (see README)")
+    ap.add_argument("--weather", default="stylised", choices=["stylised", "events", "real"],
+                    help="events = real past weather events bundled with the project (no download); "
+                         "real = download other days from the weather archive (advanced, needs internet)")
+    ap.add_argument("--weather-events", default="elliott2022,heat2012",
+                    help="with --weather events: comma-separated event ids from data/historic_events.csv, or 'all'")
     ap.add_argument("--weather-cover", default="0.25", choices=["0.25", "0.5", "1", "single"],
                     help="weather grid in degrees (0.25 = about 25 km, county scale) or one location for the whole case")
     ap.add_argument("--weather-lat", type=float, help="with --weather-cover single: the location (default: the case's load centre)")
@@ -130,13 +134,18 @@ def main():
                       allow_interchange=not a.no_interchange, tie_use_frac=a.tie_use_frac, import_price=a.import_price,
                       export_price=min(25.0, a.import_price))
     profiles = None
-    if a.weather_csv or a.weather == "real":
+    if a.weather_csv or a.weather != "stylised":
         import json
         import weather_data as WD
         WD.set_progress(lambda m: m and print("  " + m))
-        profiles, wx = WD.profiles_for_case(case, year=a.weather_year, cover=a.weather_cover, lat=a.weather_lat, lon=a.weather_lon,
-                                            pick=a.weather_days, date=a.weather_date, step_h=a.step_h, event_days=a.weather_event_days,
-                                            line_ratings=not a.fixed_line_ratings, csv=a.weather_csv)
+        if a.weather == "events" and not a.weather_csv:
+            ids = None if a.weather_events.strip().lower() == "all" else [x.strip() for x in a.weather_events.split(",") if x.strip()]
+            profiles, wx = WD.bundled_profiles(case, a.case, events=ids, step_h=a.step_h, event_days=a.weather_event_days,
+                                               line_ratings=not a.fixed_line_ratings)
+        else:
+            profiles, wx = WD.profiles_for_case(case, year=a.weather_year, cover=a.weather_cover, lat=a.weather_lat, lon=a.weather_lon,
+                                                pick=a.weather_days, date=a.weather_date, step_h=a.step_h, event_days=a.weather_event_days,
+                                                line_ratings=not a.fixed_line_ratings, csv=a.weather_csv)
         scen.stress, scen.seasons = "Normal weather", tuple(profiles)
         Path(a.out).mkdir(parents=True, exist_ok=True)
         (Path(a.out) / "weather_used.json").write_text(json.dumps(wx, indent=1))

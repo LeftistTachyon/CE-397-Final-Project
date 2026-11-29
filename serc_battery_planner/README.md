@@ -64,7 +64,7 @@ python web/server.py --port 8000
 If you use VS Code, pick the `.venv` interpreter (Command Palette: "Python: Select Interpreter") before pressing Run;
 the macOS system Python has none of these packages, which gives `ModuleNotFoundError: No module named 'pandas'`.
 
-A company chooses year, growth scenario, battery technology, power budget, weather (stylised days or real hourly weather that varies
+A company chooses year, growth scenario, battery technology, power budget, weather (stylised days or real past weather events that vary
 across the map, see below), fuel price and the two valuation inputs
 (value of relieving an overloaded line, value of lost load); the server runs the same DC-OPF + storage model and the page
 draws the grid from the case's substation coordinates over a real basemap (light/dark, OpenStreetMap, or none; needs internet,
@@ -132,8 +132,10 @@ wrong side; replace `state_fn` for other regions.
 | `case_loader.py` | Parses the RAW file, runs a full-case DC power flow, builds the 2,044-node SERC network (low-voltage buses map to the nearest 230 kV+ node; the rest of the interconnect becomes fixed boundary injections) |
 | `demand.py` | 10-year demand scenario by state (organic + data-centre/large load), solar/gas additions, coal retirements |
 | `weather.py` | Representative summer / winter / shoulder days; solar, wind and load shapes; heat-wave and polar-vortex stress |
-| `weather_data.py` | Real hourly weather on a grid across the case (Open-Meteo / ERA5 or your CSV) turned into per-plant solar and wind limits, per-line ratings, per-node demand and thermal derates; event weights measured from the temperature record |
-| `data/historic_events.csv` | Past events with sources (Winter Storm Elliott; four hurricanes that the model cannot represent) |
+| `weather_data.py` | Real past weather turned into per-plant solar and wind limits, per-line ratings, per-node demand and thermal derates; event weights measured from the temperature record |
+| `data/weather_events/` | Bundled real weather (ERA5) for the design days and past events of each case; read at run time, never downloaded |
+| `data/historic_events.csv` | The past events and their sources (FERC, NERC, NOAA); four hurricanes that the model cannot represent |
+| `tools/build_weather_bundle.py` | Rebuilds `data/weather_events/` |
 | `optimizer.py` | Multi-period DC-OPF + storage LP (HiGHS via SciPy), lazy line limits, LMPs from duals |
 | `siting.py` | Screen candidate nodes → size batteries → economics; sequential "next battery" mode; congestion reports |
 | `run_pipeline.py` | CLI, CSV exports, summary figure |
@@ -172,25 +174,49 @@ coal retirement, 3%/yr transmission growth (`demand.py`); line-rating allowance 
 2026 base case has no overload); congestion value. Many state-level figures are placeholders - see
 `RESEARCH_BRIEF.md`.
 
-## Real hourly weather across the grid (`weather_data.py`)
-The default days are stylised. Switch **Weather data** to "Real hourly weather across the map" on the website, or on the
-command line:
+## Real past weather events (`weather_data.py`, `data/weather_events/`)
+The default days are stylised. The alternative is **real weather from past events, stored inside the project**. Nothing is
+downloaded when the program runs, so every teammate gets the same answer on any machine, online or not.
+
+On the website set **Weather data** to "Real past weather events" and tick the events to include. On the command line:
 ```bash
-python run_pipeline.py --case memphis --step-h 3 --weather real                                   # 0.25-degree grid, design days
-python run_pipeline.py --case memphis --step-h 3 --weather real --weather-days date --weather-date 2022-12-23
-python run_pipeline.py --case serc    --step-h 3 --weather real --weather-cover 0.5 --weather-days record
-python run_pipeline.py --case memphis --step-h 3 --weather-csv my_hourly.csv --weather-days record   # your own data, no internet
+python run_pipeline.py --case memphis --step-h 3 --weather events                                # Elliott + 2012 heat wave
+python run_pipeline.py --case memphis --step-h 3 --weather events --weather-events all
+python run_pipeline.py --case serc    --step-h 3 --weather events --weather-events elliott2022,pv2014
 ```
 
-**Where: weather varies across the map.** Every substation, plant and line takes the weather of the grid cell it sits in.
-The cells are 0.25 degrees (about 28 km). That is the grid of the ERA5 reanalysis itself and roughly the size of a county
-in the Southeast, so a finer grid, or true county polygons, would only repeat the same numbers. Coarser grids (0.5 and
-1 degree) and "one location for the whole case" are also offered.
+**Why past events and not live weather.** Batteries are sited for decades, so the question is which conditions the grid
+must survive, not what the weather is today. Real past events give conditions that are known to have happened, come
+with published reliability reports to check against, and can be weighted by how often they occurred.
 
-| Case | 0.25 degree | 0.5 degree | 1 degree |
-|---|---|---|---|
-| Memphis area | 250 weather points (default) | 79 | 25 |
-| SERC backbone | 728 | 394 (default) | 165 |
+**What is bundled** (`data/weather_events/<case>.npz`, `.json`, `_record.csv`)
+
+| | Memphis area case | SERC backbone case |
+|---|---|---|
+| Weather cells | 250 cells, 0.25 degree (about 28 km, county scale) | 165 cells, 1 degree (about 111 km) |
+| Design days | hottest, coldest and median 5-day spell of 2023 | same |
+| Past events | 7 (one real day each) | 6 |
+| Frequency record | daily mean temperature at the load centre, 2000 to 2025 | same |
+
+Every substation, plant and line uses the weather of the cell it sits in. All data is the ERA5 reanalysis (ECMWF /
+Copernicus Climate Change Service), hourly, 0.25 degree, retrieved through the Open-Meteo historical weather API on
+2026-11-29: temperature at 2 m, global horizontal irradiance, wind speed at 100 m.
+
+**The events and their sources** (`data/historic_events.csv`). The day modelled is the coldest (or hottest) day of the
+reported window at the case's load centre.
+
+| Event | Reported window | Source |
+|---|---|---|
+| January 2014 Polar Vortex | 6-8 Jan 2014 | NERC Polar Vortex Review (2014) |
+| January 2018 South Central cold weather event | 15-19 Jan 2018 | FERC and NERC staff report (2019) |
+| Winter Storm Uri | 8-20 Feb 2021 | FERC, NERC and Regional Entity staff report (2021) |
+| Winter Storm Elliott | 21-26 Dec 2022 | FERC, NERC and Regional Entity staff report (2023) |
+| Winter Storms Gerri and Heather | 10-17 Jan 2024 | FERC and NERC system performance review (2024) |
+| Late June / early July 2012 heat wave | 28 Jun-8 Jul 2012 | NOAA National Weather Service |
+| Hottest day in the record (Memphis case) | 3 Aug 2011 | identified from the ERA5 data itself, not an event report |
+
+Hurricanes Helene, Michael, Irma and Ian are listed in the same file but not offered: their outages came from wind, tree
+and flood damage to poles, lines and substations, and this model has no equipment damage in it.
 
 **What the weather constrains in the LP**
 
@@ -202,44 +228,32 @@ in the Southeast, so a finer grid, or true county polygons, would only repeat th
 | Demand, per node (event days) | air temperature at its cell | +2.5%/C above 18 C, +2.0%/C below, relative to that cell's design day at the same hour |
 | Gas and coal upper bound, per plant (event days) | air temperature at its cell | gas -0.6%/C above 15 C; gas and coal -1.2%/C below -5 C; relative to the design day |
 
-**Which days are modelled** (`--weather-days`, "Days to model" on the website). One reference point, the load centre of
-the case, picks the dates; every cell then uses the same dates, so the pattern across the map is one that really happened.
-- `design`: three days from the chosen weather year. Summer = the mean day of the hottest 5-day spell, winter = the coldest
-  5-day spell, shoulder = the spring/autumn spell closest to the median. The stock load shapes and seasonal availabilities
-  already stand for such days, so demand and thermal plant are left as calibrated; solar, wind and line ratings change.
-- `record`: the design days plus the coldest and the hottest day in the record (2000 to last year), as extra days.
-- `date`: the design days plus one past day you choose. On the website, "Find the worst days on record here" lists the
-  coldest and hottest real days at the case, each with how often it happens.
+**Design days and event days.** The three design days replace the stylised summer, winter and shoulder days: real sun,
+wind and line ratings, with demand and thermal plant left as the stock model calibrates them. Each selected event adds
+one more day on top, on which demand and gas / coal capability also respond to the temperature.
 
-**How much an event counts: measured, not assumed.** The reference point's daily mean temperature over the record is
-scanned, and the event day is weighted by the number of days per year that were at least that cold (or hot). A day
-matched only once in 26 years counts as 1/26 of a day a year. The weight is taken out of the event's season, so the year
-still adds up to 365 days. `--weather-event-days` (the "Event weight" box) overrides it if you want to test a different
-frequency. Change the record length with `record_start_year` in `config.WEATHER`.
+**How much an event counts: measured, not assumed.** An event day is weighted by the number of days per year in the
+2000-2025 record that were at least that cold (or hot) at the load centre. If several cold events are selected, each
+counts only the days not already claimed by a more severe one, so no day is counted twice. The weight is taken out of
+the event's season, so the year still adds up to 365 days. `--weather-event-days` (the "Event weight" box) overrides it.
 
-**Past events with sources** are in `data/historic_events.csv`. Winter Storm Elliott (23-24 December 2022) is a
-generation shortfall in extreme cold, which this model represents, so it is labelled when it appears in the list.
-Hurricanes Helene, Michael, Irma and Ian are listed there but not offered as events: their outages came from wind, tree
-and flood damage to poles, lines and substations, and this model has no equipment damage in it. Representing them would
-need line and substation outages in the affected area, which is a separate feature.
+**Seeing that the weather is in the model.** The results page shows a table, "Real weather used in this run, and what it
+changed": for every day, solar and wind energy against the built-in profile, peak demand and available gas and coal
+capacity against the built-in day, and the line-rating range. The "weather layer" menu above the map colours every cell.
+Weather only changes the battery answer when the grid is short of power or congested. With Base growth the Memphis case
+is neither, so no weather option builds batteries there; use a higher-growth scenario to see the effect.
 
-**Data and download.** Hourly temperature, global horizontal irradiance and 100 m wind speed come from the Open-Meteo
-historical archive (ERA5 reanalysis; free for non-commercial use, no key, CC BY 4.0; the same service
-`hawaii_hourly_profiles.py` uses). Only what is needed is downloaded: one year at the reference point, three 5-day spells
-at every cell, one day per event at every cell, and the reference point's record for event modes. The free service
-allows 600 calls a minute and 10,000 a day and counts each location separately, so the first run for the Memphis case at
-0.25 degrees takes a few minutes; if the service asks the program to slow down it waits a minute and continues.
-Everything is cached in `data/weather_cache/`, so later runs are instant and work offline. Your own data works too: a CSV
-with columns `time, temp_c, ghi_wm2, wind_ms` (local standard time, hour-beginning, whole days; one location).
-
-**Limits to state in a write-up.** ERA5 is a reanalysis on a 28 km grid, not a station record. Every slope above is a
+**Limits to state in a write-up.** ERA5 is a reanalysis on a 28 km grid, not a station record. Every response slope is a
 round placeholder in `config.WEATHER`, not a fitted value; fit the demand slopes to EIA-930 load against temperature
-before quoting results. A 26-year record cannot pin down the frequency of a once-in-decades day; treat the measured
-weight as an order of magnitude. Line ratings use air temperature only (no wind cooling or solar heating, so this is an
-ambient-adjusted rating, not a dynamic one), and they assume the case ratings were set for 35 C ambient. Solar uses
-horizontal irradiance with no tilt or tracking. The whole case runs on one clock (the reference point's standard time).
-`weather_used.json` (CLI) and the "Weather used in this run" table and the "weather layer" on the map (website) record
-exactly which days and numbers went in.
+before quoting results. A 26-year record cannot pin down the frequency of a once-in-decades day; treat the weights as
+orders of magnitude. One day per event is modelled, not the whole multi-day event, so fuel and storage depletion across
+days is not captured. Frequencies are measured at one point, the load centre. Line ratings use air temperature only
+and assume the case ratings were set for 35 C ambient. Solar uses horizontal irradiance with no tilt or tracking.
+
+**Rebuilding or extending the bundle.** `tools/build_weather_bundle.py` writes the files. Add a row to
+`data/historic_events.csv`, then run it with `--download` (needs internet) or `--from-json` (see the file header). The
+older download-at-run-time route (`--weather real`, any location or year) is still in `weather_data.py` for
+experiments, but the website no longer uses it. Your own hourly CSV still works with `--weather-csv`.
 
 ### Lower-level route (your own capacity factors)
 Save a CSV with columns `season, hour (1-24), region, solar_cf, wind_cf, load_shape`, load it with

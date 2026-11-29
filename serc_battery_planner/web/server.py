@@ -4,9 +4,6 @@
 
 GET  /               the single-page app (map + parameter form)
 GET  /api/meta       case geometry (substations, lines) + option lists
-GET  /api/geocode?q= place name -> coordinates (for the real-weather location)
-GET  /api/events     worst real days in the temperature record at the case (or lat/lon), with measured frequencies
-GET  /api/progress   what a running weather download is doing
 POST /api/run        JSON parameters -> optimiser -> JSON results (sites, line loading, economics)
 
 Runs the SAME model as the CLI (optimizer.py / siting.py) on the Memphis-area case loaded through your
@@ -26,7 +23,6 @@ import traceback
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
 
 import numpy as np
 
@@ -41,8 +37,6 @@ import weather as W         # noqa: E402
 import weather_data as WD   # noqa: E402
 
 LOCK = threading.Lock()
-PROGRESS = {"msg": ""}                      # what a long weather download is doing, for the page to show
-WD.set_progress(lambda m: PROGRESS.update(msg=str(m)))
 CACHE: dict[str, dict] = {}
 CASES: dict[str, dict] = {}
 
@@ -108,42 +102,63 @@ def meta(case_name="memphis") -> dict:
         battery_types={k: dict(v) for k, v in C.BATTERY_TYPES.items()},
         growth_presets=list(PRESETS), stress=list(W.STRESS), years=list(range(2026, 2036)),
         base_load_mw=float(case["load_mw"].sum()), states=sorted(set(n.state)),
-        weather=weather_meta(case, mapped),
+        weather=weather_meta(case, case_name, mapped),
     )
 
 
-def weather_meta(case: dict, mapped: bool) -> dict:
-    """Options for the real-weather controls: grid sizes for this case, its load centre, the years on offer."""
-    lat, lon = WD.case_centre(case) if mapped else (None, None)
-    grids = WD.grid_options(case) if mapped else []
-    ok = [g["res"] for g in grids if g["points"] <= 400]
-    last = WD.last_full_year()
-    return dict(default_lat=lat, default_lon=lon, years=list(range(last, 1999, -1)), default_year=last, picks=WD.PICKS,
-                source=WD.SOURCE, grids=grids, default_cover=(min(ok) if ok else (grids[-1]["res"] if grids else "single")),
-                record=[C.WEATHER["record_start_year"], last])
+DEFAULT_EVENTS = ("elliott2022", "heat2012")     # ticked by default: one cold and one hot event keeps the run fast
 
 
-def _cover(params: dict):
-    try:
-        res = float(params.get("wx_cover"))
-        return res if res in WD.GRID_CHOICES else "single"
-    except (TypeError, ValueError):
-        return "single"
+def weather_meta(case: dict, case_name: str, mapped: bool) -> dict:
+    """What the page needs for the "real past weather" option: the bundled events for this case and their sources.
+    Everything comes from files in data/weather_events; nothing is downloaded."""
+    if not (mapped and WD.bundle_available(case_name)):
+        return dict(available=False, events=[], not_modelled=[])
+    src = WD.BundleSource(case_name, case)
+    m = src.meta
+    n = int(C.WEATHER["design_spell_days"])
+    design = {k: [str(d.date()), str((d + np.timedelta64(n - 1, "D")).date())] for k, d in src.spells().items()}
+    named = WD.named_events()
+    skipped = [dict(name=r.name, start=str(r.start.date()), end=str(r.end.date()), source=str(r.source), note=str(r.note))
+               for r in named[~named.modelled].itertuples()]
+    events = [dict(e, default=e["id"] in DEFAULT_EVENTS) for e in src.events()]
+    return dict(available=True, events=events, not_modelled=skipped, design=design, design_year=m["design_year"],
+                points=int(len(src.cells["lat"])), res=float(m["res"]), km=int(round(m["res"] * 111)), ref=m["ref"],
+                record=list(src.record_years), source=m["source"], dataset=m.get("dataset"), fetched=m.get("fetched"))
 
 
-def weather_profiles(params: dict, case: dict, step_h: int):
-    """(profiles, info) from real hourly weather if the request asks for it, else (None, None)."""
-    if params.get("weather_mode") != "real":
+def weather_profiles(params: dict, case: dict, case_name: str, step_h: int):
+    """(profiles, info) from the bundled real past weather if the request asks for it, else (None, None)."""
+    if params.get("weather_mode") != "events":
         return None, None
-    pick = params.get("wx_pick", "design")
-    if pick not in WD.PICKS:
-        pick = "design"
     ev = params.get("wx_event_days")
-    return WD.profiles_for_case(
-        case, year=int(clamp(params.get("wx_year"), 1950, WD.last_full_year(), WD.last_full_year())), cover=_cover(params),
-        lat=clamp(params.get("wx_lat"), -90, 90, None), lon=clamp(params.get("wx_lon"), -180, 180, None), pick=pick,
-        date=str(params.get("wx_date") or "")[:10] or None, step_h=step_h,
-        event_days=None if ev in (None, "") else clamp(ev, 0.01, 30, None), line_ratings=bool(params.get("wx_line_ratings", True)))
+    ids = params.get("wx_events")
+    ids = [str(x)[:40] for x in ids][:12] if isinstance(ids, list) else None
+    return WD.bundled_profiles(case, case_name, events=ids, step_h=step_h,
+                               event_days=None if ev in (None, "") else clamp(ev, 0.01, 30, None),
+                               line_ratings=bool(params.get("wx_line_ratings", True)))
+
+
+def weather_effect(case: dict, scen, inp, wx_info: dict) -> None:
+    """Add to wx_info what the real weather changed in the model inputs, against the built-in stylised days:
+    solar and wind energy available, peak demand and thermal capacity. Shown on the page so a user can see the
+    weather is in the model even when the battery answer does not move."""
+    stock = O.build_inputs(case, replace(scen, seasons=("summer", "winter", "shoulder")))
+    day = np.array([p[0] for p in inp.periods])
+    sday = np.array([p[0] for p in stock.periods])
+    fuel = inp.gens.fuel.to_numpy()
+    sfuel = stock.gens.fuel.to_numpy()
+    therm, stherm = np.isin(fuel, ["Natural Gas", "Coal"]), np.isin(sfuel, ["Natural Gas", "Coal"])
+    for k, d in wx_info["days"].items():
+        base = d["base"]
+        m, sm = day == k, sday == base
+        for name, f in (("solar", "Solar"), ("wind", "Wind")):
+            a, b = inp.pmax[m][:, fuel == f].sum(), stock.pmax[sm][:, sfuel == f].sum()
+            d[name + "_vs_builtin"] = round(float(a / b), 3) if b > 1e-6 else None
+        d["peak_demand_gw"] = round(float(inp.load[m].sum(axis=1).max()) / 1e3, 2)
+        d["builtin_peak_demand_gw"] = round(float(stock.load[sm].sum(axis=1).max()) / 1e3, 2)
+        d["thermal_gw"] = round(float(inp.pmax[m][:, therm].sum(axis=1).min()) / 1e3, 2)
+        d["builtin_thermal_gw"] = round(float(stock.pmax[sm][:, stherm].sum(axis=1).min()) / 1e3, 2)
 
 
 def run(params: dict) -> dict:
@@ -163,7 +178,7 @@ def run(params: dict) -> dict:
     if stress not in W.STRESS:
         stress = "Normal weather"
     step_h = int(clamp(params.get("step_h"), 1, 3, 2))
-    profiles, wx_info = weather_profiles(params, case, step_h)    # real hourly weather replaces the stylised days
+    profiles, wx_info = weather_profiles(params, case, case_name, step_h)   # bundled real past weather replaces the stylised days
     if profiles is not None:
         stress = "Normal weather"
     scen = O.Scenario(
@@ -182,6 +197,8 @@ def run(params: dict) -> dict:
     res = S.run_study(case, scen, spec, n_candidates=ncand, total_mw=total_mw, site_cap_mw=site_cap, verbose=False,
                       profiles=profiles)
     inp, opt, base = res.inp, res.opt, res.base
+    if wx_info is not None:
+        weather_effect(case, scen, inp, wx_info)
     lim = inp.limits_t()                                          # (T, L): ratings can change hour by hour with weather
     load_pct_b = (np.abs(base.flows) / lim).max(axis=0) * 100
     load_pct_a = (np.abs(opt.flows) / lim).max(axis=0) * 100
@@ -236,25 +253,6 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, json.dumps(meta(q)).encode())
             except Exception as exc:
                 self._send(404, json.dumps({"error": str(exc)}).encode())
-        elif self.path.startswith("/api/progress"):
-            self._send(200, json.dumps(PROGRESS).encode())
-        elif self.path.startswith("/api/events"):
-            q = parse_qs(urlparse(self.path).query)
-            one = lambda k: (q.get(k) or [None])[0]
-            try:
-                with LOCK:
-                    out = WD.past_events_for_case(get_case(one("case") or "memphis"), clamp(one("lat"), -90, 90, None), clamp(one("lon"), -180, 180, None))
-                self._send(200, json.dumps(out).encode())
-            except (WD.WeatherError, ValueError) as exc:
-                self._send(400, json.dumps({"error": str(exc)}).encode())
-            finally:
-                PROGRESS["msg"] = ""
-        elif self.path.startswith("/api/geocode"):
-            q = (parse_qs(urlparse(self.path).query).get("q") or [""])[0]
-            try:
-                self._send(200, json.dumps({"results": WD.geocode(q)}).encode())
-            except WD.WeatherError as exc:
-                self._send(502, json.dumps({"error": str(exc)}).encode())
         else:
             self._send(404, b'{"error":"not found"}')
 
@@ -275,7 +273,6 @@ class Handler(BaseHTTPRequestHandler):
                             CACHE.pop(next(iter(CACHE)))
             self._send(200, json.dumps(CACHE[key]).encode())
         except WD.WeatherError as exc:      # bad location / date, or the weather service is unreachable
-            PROGRESS["msg"] = ""
             self._send(400, json.dumps({"error": str(exc)}).encode())
         except Exception as exc:            # never leak a traceback to the browser
             traceback.print_exc()
