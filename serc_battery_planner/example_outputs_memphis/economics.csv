@@ -1,0 +1,12 @@
+,value
+production_saving_M,-4.407166971878529
+battery_cost_M,273.56634117087106
+congestion_relieved_GWh,8.34294512698602
+congestion_value_used,500.0
+congestion_benefit_M,4.17147256349301
+unserved_relieved_GWh,922.1807412360416
+voll_used,5000.0
+reliability_benefit_M,4610.903706180208
+net_benefit_M,4337.101670600952
+energy_only_net_M,-277.9735081427496
+breakeven_congestion_value,0.0

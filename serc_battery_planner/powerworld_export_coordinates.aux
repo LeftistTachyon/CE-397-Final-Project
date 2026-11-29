@@ -1,0 +1,18 @@
+// Export substation coordinates from the Eastern Interconnect case so the website can draw the full SERC map.
+//
+// UNTESTED by the author (no PowerWorld available when this was written). Syntax follows PowerWorld's SaveData script
+// command: SaveData(file, filetype, object, [fields], [subdata], filter, [sort]). If your version rejects a field name,
+// use the names shown in the header of your Memphis .AUX (Bus table: Number / SubNumber; Substation table: Number /
+// Latitude / Longitude), or use the GUI route in README.md ("Getting coordinates for the full SERC map").
+//
+// 1. Open "Eastern Network One-Line.pwb" in PowerWorld Simulator.
+// 2. Change the two paths below to a folder that exists (Windows paths use backslashes).
+// 3. Load this file as an auxiliary file (Simulator: File > Load Auxiliary ... the menu name varies by version).
+// 4. Copy the two CSVs to the project and run:
+//      python attach_coordinates.py --case serc --bus-csv bus_sub.csv --sub-csv substations.csv
+
+SCRIPT ExportCoordinates
+{
+    SaveData("C:\Temp\substations.csv", CSVCOLHEADER, Substation, [SubNum, SubName, Latitude, Longitude], [], "", []);
+    SaveData("C:\Temp\bus_sub.csv", CSVCOLHEADER, Bus, [BusNum, SubNum, BusName, BusNomVolt], [], "", []);
+}

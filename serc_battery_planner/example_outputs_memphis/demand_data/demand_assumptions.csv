@@ -1,0 +1,13 @@
+state,organic_cagr,large_load_GW_by_2035,evidence,solar_add_GW_by_2035,gas_add_GW_by_2035,scenario_multipliers,coal_retire_frac_2035
+Georgia,0.01,7.0,"src: Georgia Power 2025 IRP (9.4 GW/10y, ~7 GW large load)",8.0,3.0,"organic x1.0, large-load x1.0",0.3
+Virginia,0.01,8.0,src: Dominion/PJM zone 5.5%/yr; DC load >2x by 2030,6.0,3.5,"organic x1.0, large-load x1.0",0.3
+Florida,0.009,2.0,src: LTRA 2025 FL peninsula +13% over 9y,18.0,4.0,"organic x1.0, large-load x1.0",0.3
+North Carolina,0.01,3.5,assump: Duke Carolinas forecast ~8x prior growth,6.0,4.5,"organic x1.0, large-load x1.0",0.3
+South Carolina,0.01,2.0,assump: Duke/Dominion SC/Santee Cooper pipeline,3.0,2.0,"organic x1.0, large-load x1.0",0.3
+Tennessee,0.008,3.0,assump: TVA large-load requests (SERC-Central HIGH risk),2.5,2.5,"organic x1.0, large-load x1.0",0.3
+Alabama,0.006,1.5,assump,2.5,1.5,"organic x1.0, large-load x1.0",0.3
+Mississippi,0.006,1.5,assump,1.5,1.0,"organic x1.0, large-load x1.0",0.3
+Louisiana,0.01,3.5,assump: industrial/LNG + hyperscale campuses,2.0,2.5,"organic x1.0, large-load x1.0",0.3
+Arkansas,0.008,1.0,assump,1.5,0.5,"organic x1.0, large-load x1.0",0.3
+Missouri,0.006,1.0,assump,1.0,0.5,"organic x1.0, large-load x1.0",0.3
+Kentucky,0.006,0.5,assump,1.0,0.5,"organic x1.0, large-load x1.0",0.3

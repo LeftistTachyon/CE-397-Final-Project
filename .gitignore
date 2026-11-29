@@ -223,3 +223,5 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+# Planner: downloaded weather (re-created on demand)
+serc_battery_planner/data/weather_cache/

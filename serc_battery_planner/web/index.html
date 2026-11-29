@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grid battery siting planner</title>
+<style>
+:root{--wx:#0a8f86;--bg:#f6f7f9;--panel:#fff;--ink:#1c2430;--mute:#667085;--line:#d6dbe3;--accent:#1a6fd4;--ok:#2f9e6b;--warn:#e0a21a;--hot:#e0642a;--crit:#c62828;--grid:#b7c0cc;--sub:#8b95a5;--dc:#7b3fb8}
+@media (prefers-color-scheme:dark){:root{--bg:#10151c;--panel:#18202a;--ink:#e6ebf2;--mute:#97a3b4;--line:#2b3644;--accent:#5aa2ff;--ok:#43c08a;--warn:#f0b83a;--hot:#f07a40;--crit:#ff6b6b;--grid:#4a586b;--sub:#76849a;--dc:#b985f0;--wx:#3fd0c4}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--ink)}
+header{padding:14px 20px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{margin:0;font-size:18px}header p{margin:2px 0 0;color:var(--mute);font-size:13px}
+main{display:grid;grid-template-columns:320px 1fr;gap:16px;padding:16px;max-width:1500px;margin:0 auto}
+@media (max-width:900px){main{grid-template-columns:1fr}}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px}
+form h3{margin:14px 0 6px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:var(--mute)}form h3:first-child{margin-top:0}
+label{display:block;margin:8px 0 2px;font-size:13px}label small{color:var(--mute)}
+select,input[type=number],input[type=text],input[type=date]{width:100%;padding:7px 8px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font:inherit}
+input[type=range]{width:100%}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px}.row output{font-variant-numeric:tabular-nums;color:var(--accent);font-weight:600}
+button{margin-top:16px;width:100%;padding:10px;border:0;border-radius:8px;background:var(--accent);color:#fff;font:600 14px system-ui;cursor:pointer}
+button:disabled{opacity:.6;cursor:wait}
+button.mini{margin:0;width:auto;padding:7px 10px;font-weight:500;white-space:nowrap}button.mini.wide{width:100%;margin-top:6px;background:var(--bg);color:var(--ink);border:1px solid var(--line)}button.mini.on{background:var(--wx);color:#fff;border-color:var(--wx)}
+label.chk{display:flex;gap:6px;align-items:center;margin-top:10px}#wxReal .row{margin-top:4px}
+svg#map.pick{cursor:crosshair}.spark{vertical-align:middle}
+#status{margin-top:8px;font-size:12px;color:var(--mute);min-height:18px}
+.err{color:var(--crit)}
+#mapwrap{position:relative}
+svg#map{width:100%;height:82vh;min-height:620px;display:block;border-radius:8px;background:var(--bg);border:1px solid var(--line);cursor:grab;touch-action:none}svg#map.drag{cursor:grabbing}
+.zoom{position:absolute;right:10px;top:10px;display:flex;flex-direction:column;gap:4px;z-index:4}.zoom button{margin:0;width:32px;height:32px;padding:0;font-size:18px;line-height:1;background:var(--panel);color:var(--ink);border:1px solid var(--line);font-weight:600}
+.toolbar{display:flex;gap:14px;flex-wrap:wrap;align-items:center;margin-bottom:8px;font-size:13px}
+.toolbar label{display:inline-flex;gap:5px;margin:0;align-items:center}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:7px;overflow:hidden}
+.seg button{margin:0;width:auto;padding:5px 12px;background:var(--panel);color:var(--ink);font-weight:500;border-radius:0}
+.seg button.on{background:var(--accent);color:#fff}
+#tip{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 9px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.18);display:none;max-width:260px;z-index:5}
+#attr{position:absolute;right:6px;bottom:4px;font-size:10px;color:var(--mute);background:color-mix(in srgb,var(--panel) 80%,transparent);padding:1px 5px;border-radius:4px;pointer-events:none}
+.legend{display:flex;gap:14px;flex-wrap:wrap;margin-top:8px;font-size:12px;color:var(--mute)}
+.legend i{display:inline-block;width:18px;height:4px;border-radius:2px;margin-right:5px;vertical-align:middle}
+.legend b{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px;vertical-align:middle}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0}
+.kpi{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px}
+.kpi span{display:block;font-size:11px;color:var(--mute);text-transform:uppercase;letter-spacing:.05em}
+.kpi strong{font-size:20px;font-variant-numeric:tabular-nums}.kpi em{display:block;font-style:normal;font-size:12px;color:var(--mute)}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
+th:first-child,td:first-child{text-align:left}th:nth-child(2),td:nth-child(2),th:nth-child(3),td:nth-child(3){text-align:right}
+.tablewrap{overflow-x:auto}table.sites th:nth-child(-n+3),table.sites td:nth-child(-n+3){text-align:left}
+.banner{padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--warn) 18%,var(--panel));border:1px solid var(--warn);margin:10px 0;font-size:13px}
+.note{color:var(--mute);font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+<header>
+  <h1>Grid battery siting planner</h1>
+  <p>DC optimal power flow with storage on the Memphis-area transmission case. Set your assumptions, press Run, and see where batteries pay off.</p>
+</header>
+<main>
+  <form class="card" id="form" onsubmit="return false">
+    <h3>Grid</h3>
+    <label>Case</label><select id="case"></select>
+    <div class="note" id="casenote"></div>
+    <h3>Demand</h3>
+    <label>Study year <small>(demand grows from 2026)</small></label>
+    <div class="row"><input type="range" id="year" min="2026" max="2035" value="2035"><output id="yearO">2035</output></div>
+    <label>Growth scenario</label><select id="growth"></select>
+    <label>Data-center / large-load multiplier <small>(optional override)</small></label>
+    <div class="row"><input type="range" id="llm" min="0" max="6" step="0.25" value="1"><output id="llmO">preset</output></div>
+    <h3>Battery</h3>
+    <label>Technology</label><select id="btype"></select>
+    <div class="note" id="bnote"></div>
+    <label>Total new power budget (MW)</label><input type="number" id="total" value="1500" min="0" max="6000" step="100">
+    <label>Maximum per site (MW)</label><input type="number" id="cap" value="300" min="10" max="2000" step="50">
+    <h3>Weather &amp; fuel</h3>
+    <label>Weather data</label>
+    <select id="wxmode"><option value="stylised">Built-in stylised days</option><option value="real">Real hourly weather across the map</option></select>
+    <div id="wxStyl"><label>Weather scenario</label><select id="stress"></select></div>
+    <div id="wxReal" hidden>
+      <label>Weather coverage</label><select id="wxcover"></select>
+      <div class="note" id="wxcovernote" style="margin-top:4px"></div>
+      <div id="wxLoc" hidden>
+        <label>Location <small>(search, type coordinates, or pick on the map)</small></label>
+        <div class="row"><input type="text" id="wxq" placeholder="City or place name" aria-label="Place name"><button type="button" class="mini" id="wxfind">Find</button></div>
+        <select id="wxhits" hidden aria-label="Search results" style="margin-top:4px"></select>
+        <div class="row"><input type="number" id="wxlat" step="0.01" min="-90" max="90" placeholder="Latitude" aria-label="Latitude"><input type="number" id="wxlon" step="0.01" min="-180" max="180" placeholder="Longitude" aria-label="Longitude"></div>
+        <button type="button" class="mini wide" id="wxpick">Pick on map</button>
+      </div>
+      <label>Weather year <small>(for the design days)</small></label><select id="wxyear"></select>
+      <label>Days to model</label><select id="wxdays"></select>
+      <div id="wxdateRow" hidden>
+        <label>Past event</label>
+        <button type="button" class="mini wide" id="wxload" style="margin-top:0">Find the worst days on record here</button>
+        <select id="wxevents" hidden aria-label="Worst days on record" style="margin-top:6px"></select>
+        <label>Event date</label><input type="date" id="wxdate">
+        <div class="note" id="wxevnote"></div>
+      </div>
+      <div id="wxevRow" hidden><label>Event weight <small>(days per year; leave blank to measure it from the record)</small></label><input type="number" id="wxev" placeholder="measured from the record" min="0.01" max="30" step="0.1"></div>
+      <label class="chk"><input type="checkbox" id="wxlines" checked> Adjust line ratings for air temperature</label>
+      <div class="note">Hourly temperature, sunshine and wind from Open-Meteo (ERA5). Downloaded once, then kept in data/weather_cache. Needs internet the first time.</div>
+    </div>
+    <label>Natural gas price ($/MMBtu)</label>
+    <div class="row"><input type="range" id="gas" min="2" max="8" step="0.1" value="3.5"><output id="gasO">3.5</output></div>
+    <h3>Model</h3>
+    <label>Value of relieving an overloaded line ($/MWh)</label>
+    <div class="row"><input type="range" id="cong" min="50" max="3000" step="50" value="500"><output id="congO">500</output></div>
+    <label>Value of lost load ($/MWh) <small>(reliability value of avoided blackouts)</small></label>
+    <div class="row"><input type="range" id="voll" min="1000" max="20000" step="500" value="5000"><output id="vollO">5000</output></div>
+    <label>Coal retirements (× plan)</label>
+    <div class="row"><input type="range" id="coal" min="0" max="3" step="0.25" value="1"><output id="coalO">1</output></div>
+    <label>Transmission build-out (%/yr)</label>
+    <div class="row"><input type="range" id="tx" min="0" max="8" step="0.5" value="3"><output id="txO">3</output></div>
+    <label>Time resolution</label>
+    <select id="step"><option value="3">Fast (3-hour)</option><option value="2" selected>Balanced (2-hour)</option><option value="1">Detailed (hourly)</option></select>
+    <button id="run">Run optimisation</button>
+    <div id="status"></div>
+  </form>
+
+  <section>
+    <div class="card">
+      <div class="toolbar">
+        <span class="seg"><button id="vb" class="on">Before batteries</button><button id="va">After batteries</button></span>
+        <label><input type="checkbox" id="showSub" checked> substations</label>
+        <label>basemap <select id="basemap" style="width:auto;padding:3px 6px"><option value="auto">Auto (light/dark)</option><option value="light">Light</option><option value="dark">Dark</option><option value="osm">Street (OpenStreetMap)</option><option value="none">None</option></select></label>
+        <label><input type="checkbox" id="showDC" checked> new large loads</label>
+        <label><input type="checkbox" id="show69"> 69 kV lines</label>
+        <label id="wxLayerWrap" hidden>weather layer <select id="wxlayer" style="width:auto;padding:3px 6px"></select></label>
+      </div>
+      <div id="mapwrap"><div class="zoom"><button id="zin" title="Zoom in">+</button><button id="zout" title="Zoom out">−</button><button id="zreset" title="Reset view" style="font-size:13px">⟲</button></div><svg id="map" viewBox="0 0 1000 800" role="img" aria-label="Transmission map with battery sites"><g id="tiles"></g><g id="overlay"></g></svg><div id="attr"></div><div id="tip"></div></div>
+      <div class="legend">
+        <span><i style="background:var(--grid)"></i>under 60% loaded</span><span><i style="background:var(--warn)"></i>60–90%</span>
+        <span><i style="background:var(--hot)"></i>90–100%</span><span><i style="background:var(--crit)"></i>over limit</span>
+        <span><b style="background:var(--accent)"></b>battery (size = MW)</span><span><b style="background:var(--dc);border-radius:2px"></b>new large load</span><span id="wxLegend" hidden><b style="background:var(--wx);border-radius:2px;transform:rotate(45deg)"></b>weather point</span><span id="wxLayerLegend" hidden><i style="width:70px;height:8px;background:linear-gradient(90deg,#2166ac,#92c5de,#e0e0e0,#f4a582,#b2182b)"></i><span id="wxLayerText">weather cell: mean air temperature</span></span>
+      </div>
+      <div class="note">Line colour = peak loading over the simulated days. Positions come from the substation coordinates in the PowerWorld case. The basemap needs an internet connection; choose “None” to work offline.</div>
+    </div>
+    <div id="results"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let META = null, RES = null, view = "before";
+const NS = "http://www.w3.org/2000/svg";
+const el = (n, a = {}, parent) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (parent) parent.appendChild(e); return e; };
+const fmt = (x, d = 0) => Number(x).toLocaleString(undefined, {maximumFractionDigits: d, minimumFractionDigits: d});
+
+let P = null;
+const merc = lat => 0.5 - Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360)) / (2 * Math.PI);   // Web-Mercator y in [0,1]
+function setupProj() {
+  const [la0, lo0, la1, lo1] = META.bounds, pad = 40, W = 1000;
+  const wx0 = (lo0 + 180) / 360, wx1 = (lo1 + 180) / 360, wy0 = merc(la1), wy1 = merc(la0);
+  const w = Math.max(wx1 - wx0, 1e-9), hh = Math.max(wy1 - wy0, 1e-9), S = (W - 2 * pad) / w;
+  P = {wx0, wy0, S, pad, W, H: Math.round(hh * S + 2 * pad)}; resetView();
+}
+function proj(lat, lon) { return [P.pad + ((lon + 180) / 360 - P.wx0) * P.S, P.pad + (merc(lat) - P.wy0) * P.S]; }
+let VB = {x: 0, y: 0, w: 1000, h: 800};
+function applyVB() { $("map").setAttribute("viewBox", `${VB.x} ${VB.y} ${VB.w} ${VB.h}`); scheduleTiles(); }
+// ---- basemap tiles (standard slippy-map XYZ tiles drawn behind the grid) ----
+// To use another provider (MapTiler, Mapbox, Stadia ...) add an entry here; commercial sites need their own key/terms.
+const SOURCES = {
+  light: {url: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}.png", attr: "© OpenStreetMap contributors © CARTO"},
+  dark: {url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png", attr: "© OpenStreetMap contributors © CARTO"},
+  osm: {url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", attr: "© OpenStreetMap contributors"},
+};
+function tileSource() {
+  const v = $("basemap").value; if (v === "none") return null;
+  return v === "auto" ? (matchMedia("(prefers-color-scheme: dark)").matches ? SOURCES.dark : SOURCES.light) : SOURCES[v];
+}
+let tileRAF = 0; const scheduleTiles = () => { if (!tileRAF) tileRAF = requestAnimationFrame(() => { tileRAF = 0; updateTiles(); }); };
+function updateTiles() {
+  const g = $("tiles"), src = (META && META.has_map && P) ? tileSource() : null;
+  if (!src) { g.innerHTML = ""; $("attr").textContent = ""; return; }
+  const r = $("map").getBoundingClientRect(); if (!r.width || !r.height) return;
+  const sc = Math.min(r.width / VB.w, r.height / VB.h), visW = r.width / sc, visH = r.height / sc;
+  const vx = VB.x + VB.w / 2 - visW / 2, vy = VB.y + VB.h / 2 - visH / 2;
+  const z = Math.max(2, Math.min(15, Math.round(Math.log2(sc * P.S / 256)))), n = 2 ** z, t = P.S / n;
+  const tx0 = Math.max(0, Math.floor(((vx - P.pad) / P.S + P.wx0) * n)), tx1 = Math.min(n - 1, Math.floor(((vx + visW - P.pad) / P.S + P.wx0) * n));
+  const ty0 = Math.max(0, Math.floor(((vy - P.pad) / P.S + P.wy0) * n)), ty1 = Math.min(n - 1, Math.floor(((vy + visH - P.pad) / P.S + P.wy0) * n));
+  if ((tx1 - tx0 + 1) * (ty1 - ty0 + 1) > 90) return;            // safety: never request an absurd number of tiles
+  const want = new Set(), have = new Map(); for (const e of [...g.children]) have.set(e.dataset.k, e);
+  for (let x = tx0; x <= tx1; x++) for (let y = ty0; y <= ty1; y++) {
+    const k = `${src.url}|${z}/${x}/${y}`; want.add(k); if (have.has(k)) continue;
+    const im = el("image", {href: src.url.replace("{s}", "abcd"[(x + y) % 4]).replace("{z}", z).replace("{x}", x).replace("{y}", y),
+      x: P.pad + (x / n - P.wx0) * P.S, y: P.pad + (y / n - P.wy0) * P.S, width: t + 0.8, height: t + 0.8, preserveAspectRatio: "none"}, g);
+    im.dataset.k = k; im.dataset.z = z; im.dataset.tx = x; im.dataset.ty = y; im.addEventListener("error", () => im.remove());
+  }
+  for (const [k, e] of have) if (!want.has(k)) e.remove();
+  $("attr").textContent = src.attr;
+}
+function resetView() { VB = {x: 0, y: 0, w: P.W, h: P.H}; applyVB(); }
+function zoomAt(f, cx, cy) {            // f < 1 zooms in; (cx, cy) in svg user units
+  const nw = Math.min(Math.max(VB.w * f, P.W / 40), P.W * 1.5), r = nw / VB.w;
+  VB = {x: cx - (cx - VB.x) * r, y: cy - (cy - VB.y) * r, w: nw, h: VB.h * r}; applyVB();
+}
+function svgPt(e) { const svg = $("map"), pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; return pt.matrixTransform(svg.getScreenCTM().inverse()); }
+function initPanZoom() {
+  const svg = $("map"); let drag = null;
+  svg.addEventListener("wheel", e => { e.preventDefault(); const p = svgPt(e); zoomAt(e.deltaY < 0 ? 0.8 : 1.25, p.x, p.y); }, {passive: false});
+  svg.addEventListener("mousedown", e => { drag = {x: e.clientX, y: e.clientY, vb: {...VB}}; svg.classList.add("drag"); });
+  window.addEventListener("mouseup", () => { drag = null; svg.classList.remove("drag"); });
+  window.addEventListener("mousemove", e => {
+    if (!drag) return; const r = svg.getBoundingClientRect(), sc = Math.max(drag.vb.w / r.width, drag.vb.h / r.height);
+    VB.x = drag.vb.x - (e.clientX - drag.x) * sc; VB.y = drag.vb.y - (e.clientY - drag.y) * sc; applyVB();
+  });
+  svg.addEventListener("dblclick", resetView);
+  let down = null;
+  svg.addEventListener("mousedown", e => { down = {x: e.clientX, y: e.clientY}; });
+  svg.addEventListener("click", e => {             // "Pick on map": a click (not a drag) sets the weather location
+    if (!picking || !P || !down || Math.hypot(e.clientX - down.x, e.clientY - down.y) > 4) return;
+    const p = svgPt(e), [lat, lon] = unproj(p.x, p.y); setPicking(false); setWxPoint(lat, lon);
+  });
+  const mid = () => ({x: VB.x + VB.w / 2, y: VB.y + VB.h / 2});
+  $("zin").onclick = () => { const m = mid(); zoomAt(0.7, m.x, m.y); }; $("zout").onclick = () => { const m = mid(); zoomAt(1.4, m.x, m.y); }; $("zreset").onclick = resetView;
+}
+function unproj(x, y) {              // svg user units -> [lat, lon] (inverse Web-Mercator)
+  const wx = (x - P.pad) / P.S + P.wx0, wy = (y - P.pad) / P.S + P.wy0;
+  return [Math.atan(Math.sinh(Math.PI * (1 - 2 * wy))) * 180 / Math.PI, wx * 360 - 180];
+}
+const wxReal = () => $("wxmode").value === "real";
+const wxSingle = () => $("wxcover").value === "single";
+let picking = false;
+function setPicking(on) { picking = on; $("wxpick").classList.toggle("on", on); $("wxpick").textContent = on ? "Click the map to set the location…" : "Pick on map"; $("map").classList.toggle("pick", on); }
+function setWxPoint(lat, lon) { $("wxlat").value = (+lat).toFixed(2); $("wxlon").value = (+lon).toFixed(2); drawMap(); }
+function wxUI() {
+  const real = wxReal(), d = $("wxdays").value, single = wxSingle();
+  $("wxReal").hidden = !real; $("wxStyl").hidden = real; $("wxLegend").hidden = !(real && single); $("wxLoc").hidden = !single;
+  $("wxdateRow").hidden = d !== "date"; $("wxevRow").hidden = d === "design";
+  const g = META && META.weather.grids.find(x => String(x.res) === $("wxcover").value);
+  $("wxcovernote").textContent = g ? `Each substation, plant and line uses the weather of its own ${g.km} km cell${g.res === 0.25 ? " (the ERA5 grid, about county size)" : ""}. The first run downloads ${g.points} points, roughly ${Math.max(1, Math.ceil(g.points * 5 / 600))} min; after that it is instant.`
+    : "One point's weather is applied to the whole case.";
+  if (!real || !single) setPicking(false);
+  drawMap();
+}
+const freqText = d => d >= 1 ? `${d.toFixed(1)} days a year` : `about once in ${Math.round(1 / d)} years`;
+let pollT = 0;
+function pollProgress(on) {
+  clearInterval(pollT); if (!on) return;
+  pollT = setInterval(async () => { try { const p = await (await fetch("/api/progress")).json(); if (p.msg && $("status").className !== "err") $("status").textContent = p.msg; } catch (e) {} }, 1500);
+}
+async function wxLoadEvents() {
+  const btn = $("wxload"), sel = $("wxevents"); btn.disabled = true; $("status").className = "";
+  $("status").textContent = `Reading the ${META.weather.record[0]}–${META.weather.record[1]} temperature record (first time: a minute or two)…`; pollProgress(true);
+  try {
+    let url = "/api/events?case=" + encodeURIComponent($("case").value);
+    if (wxSingle() && $("wxlat").value !== "" && $("wxlon").value !== "") url += `&lat=${+$("wxlat").value}&lon=${+$("wxlon").value}`;
+    const resp = await fetch(url), data = await resp.json(); if (!resp.ok) throw new Error(data.error || resp.statusText);
+    sel.innerHTML = ""; sel.add(new Option("Choose a past day…", ""));
+    for (const e of data.events) sel.add(new Option(`${e.date} · ${e.name ? e.name + " · " : ""}${e.rank ? (e.kind === "cold" ? "coldest" : "hottest") + " #" + e.rank + " · " : ""}mean ${e.mean_c} °C · ${freqText(e.days_per_year)}`, e.date));
+    sel.hidden = false;
+    $("wxevnote").textContent = `Worst days in ${data.years} years of record at ${data.lat}, ${data.lon}.` + (data.not_modelled.length ? ` Not offered: ${data.not_modelled.map(x => x.name).join(", ")}. Their outages came from physical damage to poles, lines and substations, which this model does not represent.` : "");
+    $("status").textContent = "";
+  } catch (err) { $("status").className = "err"; $("status").textContent = "Error: " + err.message; }
+  pollProgress(false); btn.disabled = false;
+}
+async function wxFind() {
+  const q = $("wxq").value.trim(), hits = $("wxhits"); if (q.length < 2) return;
+  $("status").className = ""; $("status").textContent = "Searching…";
+  try {
+    const resp = await fetch("/api/geocode?q=" + encodeURIComponent(q)), data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || resp.statusText);
+    hits.innerHTML = ""; for (const r of data.results) hits.add(new Option(`${r.name} (${r.lat}, ${r.lon})`, r.lat + "," + r.lon));
+    hits.hidden = !data.results.length;
+    if (data.results.length) { const r = data.results[0]; setWxPoint(r.lat, r.lon); $("status").textContent = ""; }
+    else $("status").textContent = "No place found with that name.";
+  } catch (err) { $("status").className = "err"; $("status").textContent = "Error: " + err.message; }
+}
+const T_STOPS = [[0, [33, 102, 172]], [.25, [146, 197, 222]], [.5, [224, 224, 224]], [.75, [244, 165, 130]], [1, [178, 24, 43]]];
+function tempColour(f) {             // f in 0..1 across that day's range on the map: blue = coldest cell, red = warmest
+  f = Math.max(0, Math.min(1, f)); let i = 1; while (i < T_STOPS.length - 1 && f > T_STOPS[i][0]) i++;
+  const [f0, c0] = T_STOPS[i - 1], [f1, c1] = T_STOPS[i], g = (f - f0) / (f1 - f0);
+  return `rgb(${c0.map((v, k) => Math.round(v + (c1[k] - v) * g)).join(",")})`;
+}
+function drawWeatherCells(svg) {      // the weather each part of the map used, for the day chosen in "weather layer"
+  const w = RES && RES.weather, k = $("wxlayer").value;
+  $("wxLayerLegend").hidden = !(w && w.n_points > 1 && k);
+  if (!w || w.n_points < 2 || !k || !w.days[k]) return;
+  const d = w.days[k], c = d.cells, h = w.res / 2, g = el("g", {}, svg), pc = x => (x >= 1 ? "+" : "−") + Math.abs((x - 1) * 100).toFixed(0) + "%";
+  let tLo = Math.min(...c.temp_mean), tHi = Math.max(...c.temp_mean); if (tHi - tLo < 2) { const m = (tHi + tLo) / 2; tLo = m - 1; tHi = m + 1; }   // colour spans that day's range across the map
+  $("wxLayerText").textContent = `weather cell, mean air temperature that day: ${tLo.toFixed(0)} °C to ${tHi.toFixed(0)} °C`;
+  w.cells.lat.forEach((la, i) => {
+    const lo = w.cells.lon[i], [x0, y0] = proj(la + h, lo - h), [x1, y1] = proj(la - h, lo + h);
+    const r = el("rect", {x: x0, y: y0, width: x1 - x0, height: y1 - y0, fill: tempColour((c.temp_mean[i] - tLo) / (tHi - tLo)), "fill-opacity": .55, stroke: "var(--panel)", "stroke-width": .4, "vector-effect": "non-scaling-stroke"}, g);
+    r.addEventListener("mousemove", e => showTip(e, `<b>Weather cell ${la.toFixed(2)}, ${lo.toFixed(2)}</b><br>${esc(d.label)}<br>air ${c.temp_min[i].toFixed(0)} to ${c.temp_max[i].toFixed(0)} °C · solar peak ${(c.solar_peak[i] * 100).toFixed(0)}% · wind ${(c.wind_mean[i] * 100).toFixed(0)}%` +
+      (w.line_ratings ? `<br>line rating at worst ${pc(c.line_min[i])}` : "") + (d.is_event ? `<br>demand up to ${pc(c.load_max[i])} · gas at worst ${pc(c.gas_min[i])}` : "")));
+    r.addEventListener("mouseleave", hideTip);
+  });
+}
+function colour(p) { return p > 100.5 ? "var(--crit)" : p >= 90 ? "var(--hot)" : p >= 60 ? "var(--warn)" : "var(--grid)"; }
+
+function showTip(evt, html) {
+  const t = $("tip"), r = $("mapwrap").getBoundingClientRect();
+  t.innerHTML = html; t.style.display = "block";
+  t.style.left = Math.min(evt.clientX - r.left + 12, r.width - 270) + "px"; t.style.top = (evt.clientY - r.top + 12) + "px";
+}
+const hideTip = () => { $("tip").style.display = "none"; };
+const esc = s => String(s).replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
+
+function drawMap() {
+  const svg = $("overlay"); svg.innerHTML = "";
+  if (!META.has_map) {
+    VB = {x: 0, y: 0, w: 1000, h: 800}; applyVB();
+    const lines = ["This case has no substation coordinates yet, so it cannot be drawn on a map.",
+      "The optimisation still runs and the results table below is complete.",
+      "To get the full map: export substation latitude/longitude from PowerWorld and run",
+      "attach_coordinates.py (see README: Getting coordinates for the full SERC map)."];
+    lines.forEach((t, i) => { const x = el("text", {x: 500, y: 340 + i * 26, "text-anchor": "middle", "font-size": 17, fill: "var(--mute)"}, svg); x.textContent = t; });
+    return;
+  }
+  const N = META.nodes, L = META.lines;
+  const load = RES ? (view === "before" ? RES.line_loading_before : RES.line_loading_after) : null;
+  const over = RES ? (view === "before" ? RES.line_overload_gwh_before : RES.line_overload_gwh_after) : null;
+  const xy = N.map(n => proj(n.lat, n.lon));
+  for (const sl of (tileSource() ? [] : (META.state_labels || []))) { const [x, y] = proj(sl.lat, sl.lon); el("text", {x, y, "text-anchor": "middle", "font-size": 30, "font-weight": 700, fill: "var(--line)", "pointer-events": "none", opacity: .9}, svg).textContent = sl.state.toUpperCase(); }
+  drawWeatherCells(svg);
+  const g = el("g", {}, svg);
+  // order: low kV first, then hot lines on top
+  const order = L.a.map((_, i) => i).filter(i => $("show69").checked || Math.max(N[L.a[i]].kv, N[L.b[i]].kv) >= 138);
+  const pct = i => load ? load[i] : 0;
+  order.sort((i, j) => (pct(i) - pct(j)) || (N[L.a[i]].kv - N[L.a[j]].kv));
+  for (const i of order) {
+    const a = N[L.a[i]], b = N[L.b[i]], kv = Math.max(a.kv, b.kv), p = pct(i);
+    if (xy[L.a[i]][0] === xy[L.b[i]][0] && xy[L.a[i]][1] === xy[L.b[i]][1]) continue;
+    const ln = el("line", {x1: xy[L.a[i]][0], y1: xy[L.a[i]][1], x2: xy[L.b[i]][0], y2: xy[L.b[i]][1],
+      stroke: colour(p), "stroke-width": (kv >= 345 ? 2.4 : kv >= 138 ? 1.3 : .7) + (p > 100.5 ? 1 : 0), "stroke-opacity": p >= 60 ? .95 : .7, "stroke-linecap": "round", "vector-effect": "non-scaling-stroke"}, g);
+    ln.addEventListener("mousemove", e => showTip(e, `<b>${esc(a.name)} – ${esc(b.name)}</b><br>${kv} kV · limit ${fmt(L.limit[i])} MW` +
+      (load ? `<br>peak loading ${load[i]}%` + (over[i] > 0.01 ? `<br>overload ${fmt(over[i], 1)} GWh/yr` : "") : "")));
+    ln.addEventListener("mouseleave", hideTip);
+  }
+  if ($("showSub").checked) {
+    for (const n of N) if (n.load > 20 && n.kv < 300) {
+      const [x, y] = xy[n.i]; const c = el("circle", {cx: x, cy: y, r: 1.6 + Math.min(3, Math.sqrt(n.load) / 12), fill: "var(--sub)", opacity: .55}, svg);
+      c.addEventListener("mousemove", e => showTip(e, `<b>${esc(n.name)}</b> (${esc(n.state)})<br>${n.kv} kV · load ${fmt(n.load)} MW`)); c.addEventListener("mouseleave", hideTip);
+    }
+  }
+  if (wxReal() && wxSingle() && $("wxlat").value !== "" && $("wxlon").value !== "") {
+    const [x, y] = proj(+$("wxlat").value, +$("wxlon").value);
+    const m = el("rect", {x: x - 6, y: y - 6, width: 12, height: 12, transform: `rotate(45 ${x} ${y})`, fill: "var(--wx)", stroke: "var(--panel)", "stroke-width": 2}, svg);
+    m.addEventListener("mousemove", e => showTip(e, `<b>Weather point</b><br>${(+$("wxlat").value).toFixed(2)}, ${(+$("wxlon").value).toFixed(2)}<br>Hourly weather here is applied to the whole case.`)); m.addEventListener("mouseleave", hideTip);
+  }
+  if (RES) {
+    if ($("showDC").checked) for (const d of RES.large_loads) {
+      const [x, y] = proj(d.lat, d.lon), s = 5 + Math.min(10, Math.sqrt(d.mw) / 2.2);
+      const r = el("rect", {x: x - s / 2, y: y - s / 2, width: s, height: s, fill: "var(--dc)", stroke: "var(--panel)", "stroke-width": 1}, svg);
+      r.addEventListener("mousemove", e => showTip(e, `<b>New large load</b><br>${esc(d.name)}<br>+${fmt(d.mw)} MW by ${RES.params.year}`)); r.addEventListener("mouseleave", hideTip);
+    }
+    if (view === "after") for (const s of RES.sites) {
+      const [x, y] = proj(s.lat, s.lon), r0 = 6 + Math.sqrt(s.power_MW) * 0.9;
+      const c = el("circle", {cx: x, cy: y, r: r0, fill: "var(--accent)", "fill-opacity": .85, stroke: "var(--panel)", "stroke-width": 2}, svg);
+      el("text", {x, y: y + 4, "text-anchor": "middle", "font-size": 11, "font-weight": 700, fill: "#fff", "pointer-events": "none"}, svg).textContent = s.rank;
+      c.addEventListener("mousemove", e => showTip(e, `<b>#${s.rank} ${esc(s.name)}</b> (${esc(s.state)})<br>${fmt(s.power_MW)} MW / ${fmt(s.energy_MWh)} MWh · ${s.kv} kV<br>bus ${s.bus}<br>charges at $${s.avg_lmp_charge}/MWh, discharges at $${s.avg_lmp_discharge}/MWh`));
+      c.addEventListener("mouseleave", hideTip);
+    }
+  }
+}
+
+function renderResults() {
+  const r = RES, box = $("results"); if (!r) { box.innerHTML = ""; return; }
+  const b = r.summary[0], a = r.summary[1], e = r.economics, tot = r.sites.reduce((s, x) => s + x.power_MW, 0), mwh = r.sites.reduce((s, x) => s + x.energy_MWh, 0);
+  let h = "";
+  if (!r.sites.length) h += `<div class="banner"><b>No batteries are economic for these inputs.</b> Peak load is ${fmt(r.peak_load_mw)} MW against ${fmt(r.peak_available_mw)} MW of available generation, with ${fmt(b.unresolved_overload_GWh, 1)} GWh of line overload. Try a later year, the “Data-center surge” scenario, a higher congestion value or retiring more coal.</div>`;
+  h += `<div class="kpis">
+    <div class="kpi"><span>Batteries</span><strong>${fmt(tot)} MW</strong><em>${fmt(mwh)} MWh · ${r.sites.length} sites</em></div>
+    <div class="kpi"><span>System cost</span><strong>$${a.system_cost_per_MWh.toFixed(2)}/MWh</strong><em>vs $${b.system_cost_per_MWh.toFixed(2)} without</em></div>
+    <div class="kpi"><span>Unresolved line overload</span><strong>${fmt(a.unresolved_overload_GWh, 1)} GWh</strong><em>vs ${fmt(b.unresolved_overload_GWh, 1)} without</em></div>
+    <div class="kpi"><span>Unserved energy</span><strong>${fmt(a.unserved_GWh, 1)} GWh</strong><em>vs ${fmt(b.unserved_GWh, 1)} without</em></div>
+    <div class="kpi"><span>Net annual benefit</span><strong>$${fmt(e.net_benefit_M)}M</strong><em>fuel-only: $${fmt(e.energy_only_net_M)}M</em></div>
+    <div class="kpi"><span>Peak load ${r.params.year}</span><strong>${fmt(r.peak_load_mw)} MW</strong><em>${fmt(r.peak_available_mw)} MW available</em></div></div>`;
+  if (r.sites.length) {
+    h += `<div class="card" style="margin-bottom:12px"><b>Why these batteries? (annual, $M)</b><div class="tablewrap"><table>
+      <tr><td>Fuel &amp; interchange savings</td><td></td><td></td><td>+${fmt(e.production_saving_M, 1)}</td></tr>
+      <tr><td>Relieved line overload (${fmt(e.congestion_relieved_GWh, 1)} GWh × $${fmt(e.congestion_value_used)}/MWh)</td><td></td><td></td><td>+${fmt(e.congestion_benefit_M, 1)}</td></tr>
+      <tr><td>Avoided lost load (${fmt(e.unserved_relieved_GWh, 1)} GWh × $${fmt(e.voll_used)}/MWh)</td><td></td><td></td><td>+${fmt(e.reliability_benefit_M, 1)}</td></tr>
+      <tr><td>Battery cost (annualised capex + O&amp;M)</td><td></td><td></td><td>−${fmt(e.battery_cost_M, 1)}</td></tr>
+      <tr><td><b>Net benefit</b></td><td></td><td></td><td><b>${fmt(e.net_benefit_M, 1)}</b></td></tr></table></div>
+      <div class="note">The two valuation inputs (value of relieving overload and value of lost load) are assumptions, and they drive this result. Prices at the battery nodes can reach the lost-load value in hours of shortage.</div></div>`;
+    h += `<div class="card"><b>Where to build (ranked by size)</b><div class="tablewrap"><table class="sites"><tr><th>#</th><th>Substation</th><th>State</th><th>kV</th><th>MW</th><th>MWh</th><th>Capex $M</th><th>Cycles/yr</th><th>Charge $/MWh</th><th>Discharge $/MWh</th></tr>`;
+    for (const s of r.sites) h += `<tr><td>${s.rank}</td><td>${esc(s.name)}</td><td>${esc(s.state)}</td><td>${s.kv}</td><td>${fmt(s.power_MW)}</td><td>${fmt(s.energy_MWh)}</td><td>${fmt(s.capex_M, 1)}</td><td>${s.cycles}</td><td>${s.avg_lmp_charge}</td><td>${s.avg_lmp_discharge}</td></tr>`;
+    h += `</table></div><div class="note">Net benefit counts fuel savings plus relieved overload valued at $${fmt(r.params.congestion_value)}/MWh, minus the battery annuity. The plan breaks even if relieving overload is worth at least $${e.breakeven_congestion_value === null ? "–" : fmt(e.breakeven_congestion_value)}/MWh.</div></div>`;
+  }
+  if (r.weather) {
+    const w = r.weather, pc = x => (x >= 1 ? "+" : "−") + Math.abs((x - 1) * 100).toFixed(0) + "%";
+    const spark = a => { const lo = Math.min(...a), hi = Math.max(...a), sp = (hi - lo) || 1; return `<svg class="spark" width="72" height="18" viewBox="0 0 72 18" aria-hidden="true"><polyline fill="none" stroke="var(--wx)" stroke-width="1.5" points="${a.map((v, i) => (1 + i * 70 / 23).toFixed(1) + "," + (16 - (v - lo) / sp * 14).toFixed(1)).join(" ")}"/></svg>`; };
+    const cover = w.n_points > 1 ? `${w.n_points} weather points, about ${Math.round(w.res * 111)} km apart` : (w.lat == null ? "one weather table" : `one location (${w.lat}, ${w.lon})`);
+    h += `<div class="card" style="margin-top:12px"><b>Weather used in this run</b><div class="note" style="margin-top:2px">${cover} · design days from ${w.year} · ${esc(w.source)}</div><div class="tablewrap"><table>
+      <tr><th>Day</th><th>Days/yr</th><th>Air temp °C${w.n_points > 1 ? " (across the map)" : ""}</th><th>24 h</th><th>Solar peak</th><th>Wind mean</th><th>Demand</th><th>Gas / coal</th><th>Line rating</th></tr>`;
+    for (const k of w.order) { const d = w.days[k];
+      h += `<tr><td>${esc(d.label)}${d.is_event ? `<div class="note" style="margin:0">${esc(d.frequency_basis)}; daily mean ${d.record_mean_c} °C at the reference point</div>` : ""}</td><td>${d.days_per_year >= 10 ? fmt(d.days_per_year, d.days_per_year % 1 ? 1 : 0) : fmt(d.days_per_year, 2)}</td><td>${d.temp_min_c.toFixed(0)} to ${d.temp_max_c.toFixed(0)}</td><td>${spark(d.temp_c)}</td><td>${(d.solar_cf_peak * 100).toFixed(0)}%</td><td>${(d.wind_cf_mean * 100).toFixed(0)}%</td>
+        <td>${d.is_event ? "up to " + pc(d.load_factor_max) : "design"}</td><td>${d.is_event ? pc(d.gas_factor_min) + " / " + pc(d.coal_factor_min) : "design"}</td><td>${w.line_ratings ? pc(d.line_rating_min) + " to " + pc(d.line_rating_max) : "fixed"}</td></tr>`; }
+    h += `</table></div><div class="note">Every cell uses the same real dates, picked at the case's load centre (${w.lat == null ? "the table" : w.lat + ", " + w.lon}). Solar and wind limits and line ratings come straight from the hourly weather at each cell. Demand and gas / coal capability change only on event days, relative to the design day of the same season. An event day counts for as many days a year as the ${w.record ? w.record[0] + "–" + w.record[1] + " " : ""}record saw days at least that severe. ${w.n_points > 1 ? "Use the “weather layer” menu above the map to see each cell." : ""} The response slopes are assumptions in config.py (WEATHER).</div></div>`;
+  }
+  const yrs = r.demand_by_state, st = [...new Set(yrs.map(d => d.state))];
+  const val = (y, s) => (yrs.find(d => d.year === y && d.state === s) || {}).peak_mw || 0;
+  h += `<div class="card" style="margin-top:12px"><b>Demand growth in this case, 2026 → 2035 (peak MW)</b><div class="tablewrap"><table><tr><th>State</th><th>2026</th><th>2035</th><th>Growth</th></tr>`;
+  for (const s of st) h += `<tr><td>${esc(s)}</td><td>${fmt(val(2026, s))}</td><td>${fmt(val(2035, s))}</td><td>+${fmt(val(2035, s) - val(2026, s))}</td></tr>`;
+  h += `</table></div><div class="note">State assumptions are placeholders anchored on NERC, Georgia Power, Dominion and Duke filings; see RESEARCH_BRIEF.md. Solved ${r.n_periods} periods in ${r.solve_seconds}s.</div></div>`;
+  box.innerHTML = h;
+}
+
+function fillWxLayer() {              // menu of the days whose weather can be drawn on the map
+  const sel = $("wxlayer"), w = RES && RES.weather, show = !!(w && w.n_points > 1);
+  $("wxLayerWrap").hidden = !show; sel.innerHTML = ""; if (!show) return;
+  sel.add(new Option("off", ""));
+  for (const k of w.order) sel.add(new Option(w.days[k].label.replace(/ \(.*$/, ""), k));
+  sel.value = w.order.find(k => w.days[k].is_event) || "summer";
+}
+function setView(v) { view = v; $("vb").classList.toggle("on", v === "before"); $("va").classList.toggle("on", v === "after"); drawMap(); }
+
+async function run() {
+  const btn = $("run"); btn.disabled = true; $("status").className = ""; const eta = META.eta_seconds[{3: 0, 2: 1, 1: 2}[+$("step").value]]; $("status").textContent = `Optimising… expect about ${eta < 90 ? eta + " seconds" : Math.round(eta / 60) + " minutes"} for this case and resolution.`;
+  const body = {case: $("case").value, year: +$("year").value, growth: $("growth").value, battery_type: $("btype").value, total_mw: +$("total").value, site_cap_mw: +$("cap").value,
+    stress: $("stress").value, gas_price: +$("gas").value, congestion_value: +$("cong").value, voll: +$("voll").value, coal_retire_mult: +$("coal").value, tx_growth_pct: +$("tx").value, step_h: +$("step").value};
+  if ($("llm").dataset.touched) body.large_load_mult = +$("llm").value;
+  if (wxReal()) { Object.assign(body, {weather_mode: "real", stress: "Normal weather", wx_cover: $("wxcover").value, wx_year: +$("wxyear").value, wx_pick: $("wxdays").value,
+      wx_date: $("wxdate").value, wx_event_days: $("wxev").value === "" ? null : +$("wxev").value, wx_line_ratings: $("wxlines").checked});
+    if (wxSingle()) Object.assign(body, {wx_lat: $("wxlat").value === "" ? null : +$("wxlat").value, wx_lon: $("wxlon").value === "" ? null : +$("wxlon").value});
+    pollProgress(true); }
+  try {
+    const resp = await fetch("/api/run", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const data = await resp.json(); if (!resp.ok) throw new Error(data.error || resp.statusText);
+    RES = data; fillWxLayer(); renderResults(); setView("after"); $("status").textContent = `Done in ${data.solve_seconds}s.`;
+  } catch (err) { $("status").className = "err"; $("status").textContent = "Error: " + err.message; }
+  pollProgress(false); btn.disabled = false;
+}
+
+function bindOut(id, out, f = x => x) { const i = $(id); const u = () => { $(out).textContent = f(i.value); }; i.addEventListener("input", u); u(); }
+
+async function loadMeta(c) {
+  const resp = await fetch("/api/meta?case=" + encodeURIComponent(c));
+  const m = await resp.json(); if (!resp.ok) throw new Error(m.error || "could not load case");
+  META = m; RES = null; if (m.has_map) setupProj(); renderResults(); fillWxLayer();
+  const cov = $("wxcover"); cov.innerHTML = "";
+  for (const g of m.weather.grids) cov.add(new Option(`Across the grid: ${g.points} points, ${g.km} km apart${g.res === 0.25 ? " (county scale)" : ""}`, g.res, false, g.res === m.weather.default_cover));
+  cov.add(new Option("One location for the whole case", "single", false, m.weather.default_cover === "single"));
+  $("wxevents").hidden = true; $("wxevnote").textContent = "";
+  $("total").value = m.defaults.total_mw; $("cap").value = m.defaults.site_cap_mw;
+  let note = `${m.states.length} states · ${fmt(m.base_load_mw)} MW base load · ${m.nodes.length} nodes · ${m.lines.a.length} lines.`;
+  if (m.has_map && m.direct_coord_share < 0.999) note += ` ${Math.round(m.direct_coord_share * 100)}% of nodes have exported coordinates; the rest are interpolated.`;
+  if (!m.has_map) note += " No coordinates yet: results only, no map.";
+  if (m.weather.default_lat != null) { $("wxlat").value = m.weather.default_lat; $("wxlon").value = m.weather.default_lon; }
+  $("wxpick").hidden = !m.has_map;
+  $("casenote").textContent = note; $("status").textContent = ""; setView("before"); updateTiles(); wxUI();
+}
+
+async function init() {
+  const first = await (await fetch("/api/meta?case=memphis")).json(); META = first;
+  for (const c of first.cases) $("case").add(new Option(c.label, c.name, false, c.name === first.case));
+  for (const g of first.growth_presets) $("growth").add(new Option(g, g, false, g === "Base"));
+  for (const t of Object.keys(first.battery_types)) $("btype").add(new Option(t, t, false, t === "Li-ion LFP 4h"));
+  for (const s of first.stress) $("stress").add(new Option(s, s));
+  for (const y of first.weather.years) $("wxyear").add(new Option(y, y, false, y === first.weather.default_year));
+  for (const [k, v] of Object.entries(first.weather.picks)) $("wxdays").add(new Option(v, k));
+  $("wxdate").max = first.weather.default_year + "-12-31"; $("wxdate").value = "2022-12-23";
+  for (const id of ["wxmode", "wxdays", "wxcover"]) $(id).addEventListener("change", wxUI);
+  $("wxload").addEventListener("click", wxLoadEvents);
+  $("wxevents").addEventListener("change", () => { if ($("wxevents").value) $("wxdate").value = $("wxevents").value; });
+  $("wxlayer").addEventListener("change", drawMap);
+  for (const id of ["wxlat", "wxlon"]) $(id).addEventListener("change", drawMap);
+  $("wxfind").addEventListener("click", wxFind); $("wxq").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); wxFind(); } });
+  $("wxhits").addEventListener("change", () => { const [a, b] = $("wxhits").value.split(","); setWxPoint(a, b); });
+  $("wxpick").addEventListener("click", () => setPicking(!picking));
+  const bn = () => { const p = META.battery_types[$("btype").value]; $("bnote").textContent = `${p.duration_h} h · $${p.capex_per_kw}/kW + $${p.capex_per_kwh}/kWh · ${Math.round(p.round_trip_eff * 100)}% round-trip · ${p.life_years}-yr life (placeholder costs)`; };
+  $("btype").addEventListener("change", bn); bn();
+  $("case").addEventListener("change", async () => { try { await loadMeta($("case").value); } catch (e) { $("status").className = "err"; $("status").textContent = e.message; } });
+  bindOut("year", "yearO"); bindOut("gas", "gasO"); bindOut("cong", "congO"); bindOut("voll", "vollO"); bindOut("coal", "coalO"); bindOut("tx", "txO");
+  $("llm").addEventListener("input", () => { $("llm").dataset.touched = 1; $("llmO").textContent = "×" + $("llm").value; });
+  $("growth").addEventListener("change", () => { delete $("llm").dataset.touched; $("llmO").textContent = "preset"; });
+  $("run").addEventListener("click", run);
+  $("vb").onclick = () => setView("before"); $("va").onclick = () => setView("after");
+  for (const id of ["showSub", "showDC", "show69"]) $(id).addEventListener("change", drawMap);
+  $("basemap").addEventListener("change", () => { drawMap(); updateTiles(); });
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawMap(); updateTiles(); });
+  window.addEventListener("resize", scheduleTiles);
+  initPanZoom();
+  await loadMeta(first.case);
+}
+init().catch(e => { $("status").className = "err"; $("status").textContent = "Could not load case: " + e.message; });
+</script>
+</body>
+</html>
