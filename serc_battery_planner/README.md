@@ -109,14 +109,19 @@ To troubleshoot an EIA error, run this from `serc_battery_planner/` with the
 same Python interpreter or virtual environment as the website:
 
 ```bash
-python eia930.py --year 2025 --full-year
+python eia930.py --ba DUK --year 2025 --full-year
 ```
 
-The command reports where it loaded the key, checks one TVA day, then checks
+Use `--ba TVA` for Memphis and `--ba DUK` to check the Duke Energy Carolinas
+series used by the SERC case. The command reports where it loaded the key,
+checks one day for that authority, then checks
 coverage for the full year. It keeps the key, request URL, and response body
 out of the output. If a process environment variable takes precedence and you
 intend to use the local file, clear that variable from the server's environment.
 For TLS certificate errors, repair the interpreter's trusted certificate store.
+If a quarterly request keeps timing out or returns a truncated response, the
+server retries that quarter in weekly windows. The optimizer still uses the
+chosen time resolution after the hourly observations have been retrieved.
 
 ## Basemap
 The map sits on standard web-map tiles drawn behind the grid, using the Web-Mercator projection so substations land on their true

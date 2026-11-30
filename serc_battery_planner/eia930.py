@@ -25,6 +25,7 @@ from weather_data import MONTH_SEASON
 ENV_FILE = Path(__file__).resolve().with_name(".env")
 URL = "https://api.eia.gov/v2/electricity/rto/region-data/data/"
 HOUR = pd.Timedelta(hours=1)
+WEEK_HOURS = 7 * 24
 # Each authority supplies a demand shape. These are neither service territory
 # assignments nor imports of actual BA load levels into the synthetic case.
 STATE_PROXY = {
@@ -47,6 +48,10 @@ class EIAError(ValueError):
     """An EIA input or retrieval error safe to show to the browser."""
 
 
+class EIAResponseInterrupted(EIAError):
+    """A request timed out or its response was incomplete."""
+
+
 def api_key() -> str:
     if "EIA_API_KEY" in os.environ:
         return os.environ["EIA_API_KEY"].strip()
@@ -65,6 +70,7 @@ def _read_payload(params, label):
     )
     for attempt in range(2):
         retry = False
+        error_type = EIAError
         try:
             with urlopen(request, timeout=30) as response:
                 return json.load(response)
@@ -92,6 +98,7 @@ def _read_payload(params, label):
                 )
             elif isinstance(reason, (TimeoutError, http.client.IncompleteRead)):
                 detail = "The request timed out or the response was cut short."
+                error_type = EIAResponseInterrupted
                 retry = True
             else:
                 detail = f"Connection failed ({type(reason).__name__}). Check network or proxy access."
@@ -101,7 +108,7 @@ def _read_payload(params, label):
             time.sleep(1)
             continue
         # Do not expose raw exceptions, response bodies, or the request URL.
-        raise EIAError(f"{label} {detail}") from None
+        raise error_type(f"{label} {detail}") from None
 
 
 def _request(ba, index, key):
@@ -150,6 +157,22 @@ def _request(ba, index, key):
     return data.reindex(index)
 
 
+def _request_quarter(ba, index, key):
+    try:
+        return _request(ba, index, key)
+    except EIAResponseInterrupted:
+        pass
+    try:
+        return pd.concat(
+            [
+                _request(ba, index[start : start + WEEK_HOURS], key)
+                for start in range(0, len(index), WEEK_HOURS)
+            ]
+        )
+    except EIAResponseInterrupted as exc:
+        raise EIAError(f"{exc} The smaller weekly request also failed.") from None
+
+
 @lru_cache(maxsize=64)
 def _shape(ba, year, offset_h, key):
     # Use one fixed standard-time clock for the whole case. Every modeled day
@@ -161,7 +184,9 @@ def _shape(ba, year, offset_h, key):
     utc = (local - offset).tz_localize("UTC")
     # Shorter requests reduce the size of each response and isolate outages.
     quarter = local.quarter
-    demand = pd.concat([_request(ba, utc[quarter == q], key) for q in range(1, 5)])
+    demand = pd.concat(
+        [_request_quarter(ba, utc[quarter == q], key) for q in range(1, 5)]
+    )
     days = demand.to_numpy().reshape(-1, 24)
     complete = np.all(np.isfinite(days) & (days > 0), axis=1)
     seasons = np.array(
@@ -238,7 +263,14 @@ def attach_shapes(profiles, shapes, step_h):
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Check the website's EIA-930 connection using TVA."
+        description="Check the website's EIA-930 connection."
+    )
+    parser.add_argument(
+        "--ba",
+        type=str.upper,
+        choices=sorted(set(STATE_PROXY.values())),
+        default="TVA",
+        help="balancing authority to check (default TVA)",
     )
     parser.add_argument(
         "--year", type=int, default=date.today().year - 1, help="historical demand year"
@@ -246,7 +278,7 @@ def main():
     parser.add_argument(
         "--full-year",
         action="store_true",
-        help="check the full default Memphis demand path after a one-day probe",
+        help="check the full historical year after a one-day probe",
     )
     args = parser.parse_args()
     if not 2019 <= args.year < date.today().year:
@@ -258,14 +290,14 @@ def main():
     print(f"API key loaded from {source}.")
     hours = pd.date_range(f"{args.year}-07-01 06:00", periods=24, freq="h", tz="UTC")
     try:
-        demand = _request("TVA", hours, key)
+        demand = _request(args.ba, hours, key)
         if not np.all(np.isfinite(demand) & (demand > 0)):
-            raise EIAError("TVA probe returned missing or invalid demand hours.")
-        print(f"TVA one-day probe passed for July 1, {args.year}.")
+            raise EIAError(f"{args.ba} probe returned missing or invalid demand hours.")
+        print(f"{args.ba} one-day probe passed for July 1, {args.year}.")
         if args.full_year:
-            _, counts = _shape("TVA", args.year, -6, key)
+            _, counts = _shape(args.ba, args.year, -6, key)
             print(
-                "Complete TVA days by season: "
+                f"Complete {args.ba} days by season: "
                 + ", ".join(f"{season}={days}" for season, days in counts.items())
             )
     except EIAError as exc:
