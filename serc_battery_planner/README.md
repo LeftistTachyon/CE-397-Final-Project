@@ -105,6 +105,19 @@ in the `demand` field. If a selected series has fewer than 95% complete days in 
 season, the server reports an error so you can choose another year or explicitly
 select Built-in shapes. Returning to a cached year normally avoids repeated downloads.
 
+To troubleshoot an EIA error, run this from `serc_battery_planner/` with the
+same Python interpreter or virtual environment as the website:
+
+```bash
+python eia930.py --year 2025 --full-year
+```
+
+The command reports where it loaded the key, checks one TVA day, then checks
+coverage for the full year. It keeps the key, request URL, and response body
+out of the output. If a process environment variable takes precedence and you
+intend to use the local file, clear that variable from the server's environment.
+For TLS certificate errors, repair the interpreter's trusted certificate store.
+
 ## Basemap
 The map sits on standard web-map tiles drawn behind the grid, using the Web-Mercator projection so substations land on their true
 positions. "Auto" picks a light or dark style to match your browser theme; "Street (OpenStreetMap)" and "None" are also

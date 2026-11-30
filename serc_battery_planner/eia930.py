@@ -1,13 +1,20 @@
 """Historical EIA-930 demand shapes for the web planner's synthetic cases."""
+
 from __future__ import annotations
 
+import argparse
+import http.client
 import json
 import os
+import socket
+import ssl
+import time
+from datetime import date
 from functools import lru_cache
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 
 import numpy as np
 import pandas as pd
@@ -21,9 +28,18 @@ HOUR = pd.Timedelta(hours=1)
 # Each authority supplies a demand shape. These are neither service territory
 # assignments nor imports of actual BA load levels into the synthetic case.
 STATE_PROXY = {
-    "Alabama": "SOCO", "Arkansas": "MISO", "Florida": "FPL", "Georgia": "SOCO",
-    "Kentucky": "LGEE", "Louisiana": "MISO", "Mississippi": "SOCO", "Missouri": "MISO",
-    "North Carolina": "DUK", "South Carolina": "SCEG", "Tennessee": "TVA", "Virginia": "PJM",
+    "Alabama": "SOCO",
+    "Arkansas": "MISO",
+    "Florida": "FPL",
+    "Georgia": "SOCO",
+    "Kentucky": "LGEE",
+    "Louisiana": "MISO",
+    "Mississippi": "SOCO",
+    "Missouri": "MISO",
+    "North Carolina": "DUK",
+    "South Carolina": "SCEG",
+    "Tennessee": "TVA",
+    "Virginia": "PJM",
 }
 
 
@@ -39,6 +55,55 @@ def api_key() -> str:
     return (dotenv_values(ENV_FILE, interpolate=False).get("EIA_API_KEY") or "").strip()
 
 
+def _read_payload(params, label):
+    request = Request(
+        URL + "?" + urlencode(params),
+        headers={
+            "Accept": "application/json",
+            "User-Agent": "serc-battery-planner/1.0",
+        },
+    )
+    for attempt in range(2):
+        retry = False
+        try:
+            with urlopen(request, timeout=30) as response:
+                return json.load(response)
+        except HTTPError as exc:
+            status = exc.code
+            exc.close()
+            if status in (401, 403):
+                detail = f"HTTP {status}. Check the EIA key and whether your network allows api.eia.gov."
+            elif status == 429:
+                detail = "HTTP 429 (rate limit). Wait before trying again."
+            else:
+                detail = (
+                    f"HTTP {status}. Try again later if the service is unavailable."
+                )
+            retry = status in (500, 502, 503, 504)
+        except (URLError, OSError, http.client.HTTPException) as exc:
+            reason = exc.reason if isinstance(exc, URLError) else exc
+            if isinstance(reason, ssl.SSLCertVerificationError):
+                detail = "TLS certificate verification failed. Check the Python certificate store."
+            elif isinstance(reason, ssl.SSLError):
+                detail = "TLS negotiation failed. Check your Python installation or network proxy."
+            elif isinstance(reason, socket.gaierror):
+                detail = (
+                    "DNS lookup failed. Check that the server can resolve api.eia.gov."
+                )
+            elif isinstance(reason, (TimeoutError, http.client.IncompleteRead)):
+                detail = "The request timed out or the response was cut short."
+                retry = True
+            else:
+                detail = f"Connection failed ({type(reason).__name__}). Check network or proxy access."
+        except ValueError:
+            detail = "Received a response that was not valid JSON. Check for a proxy or service outage."
+        if retry and attempt == 0:
+            time.sleep(1)
+            continue
+        # Do not expose raw exceptions, response bodies, or the request URL.
+        raise EIAError(f"{label} {detail}") from None
+
+
 def _request(ba, index, key):
     # EIA labels hours by interval end. Request inclusive end labels in UTC.
     ends = index + HOUR
@@ -52,25 +117,36 @@ def _request(ba, index, key):
         "end": ends[-1].strftime("%Y-%m-%dT%H"),
         "sort[0][column]": "period",
         "sort[0][direction]": "asc",
-        "length": 5000,
+        "length": len(index),
     }
+    label = f"EIA-930 {ba} ({index[0]:%Y-%m-%d} to {index[-1]:%Y-%m-%d} UTC)."
+    payload = _read_payload(params, label)
+    if isinstance(payload, dict) and payload.get("error"):
+        error = str(payload["error"]).casefold()
+        if "api_key" in error or "api key" in error or "unauthoriz" in error:
+            detail = "EIA rejected the API key. Check the server's EIA_API_KEY."
+        else:
+            detail = "EIA returned an API error. Check the requested year or try again later."
+        raise EIAError(f"{label} {detail}")
+    response = payload.get("response") if isinstance(payload, dict) else None
+    rows = response.get("data") if isinstance(response, dict) else None
+    if not isinstance(rows, list):
+        raise EIAError(f"{label} Response is missing the expected hourly data array.")
+    if not rows:
+        raise EIAError(f"{label} EIA returned no hourly observations for this range.")
     try:
-        with urlopen(URL + "?" + urlencode(params), timeout=30) as response:
-            rows = json.load(response)["response"]["data"]
-    except HTTPError as exc:
-        # The underlying HTTP exception can include the URL and its API key.
-        raise EIAError(f"EIA-930 request for {ba} failed (HTTP {exc.code}). "
-                       "Check the server API key and EIA service availability.") from None
-    except (URLError, OSError, ValueError, KeyError, TypeError):
-        raise EIAError(f"Could not read EIA-930 demand for {ba}. Try again or choose Built-in shapes.") from None
-    try:
-        hours = pd.to_datetime([row["period"] for row in rows], format="%Y-%m-%dT%H", utc=True) - HOUR
+        hours = (
+            pd.to_datetime([row["period"] for row in rows], format="ISO8601", utc=True)
+            - HOUR
+        )
         values = pd.to_numeric([row["value"] for row in rows], errors="coerce")
         data = pd.Series(values, index=hours, dtype=float)
-    except (ValueError, KeyError, TypeError):
-        raise EIAError(f"EIA-930 returned an invalid demand response for {ba}.") from None
+    except (ValueError, KeyError, TypeError, OverflowError):
+        raise EIAError(f"{label} EIA returned malformed hourly observations.") from None
+    if hours.hasnans or not (hours == hours.floor("h")).all():
+        raise EIAError(f"{label} EIA returned invalid UTC hour labels.")
     if data.index.has_duplicates:
-        raise EIAError(f"EIA-930 returned duplicate hours for {ba}.")
+        raise EIAError(f"{label} EIA returned duplicate hours.")
     return data.reindex(index)
 
 
@@ -79,22 +155,28 @@ def _shape(ba, year, offset_h, key):
     # Use one fixed standard-time clock for the whole case. Every modeled day
     # has 24 hours and weather/load intervals stay aligned across states.
     offset = pd.Timedelta(hours=offset_h)
-    local = pd.date_range(f"{year}-01-01", f"{year + 1}-01-01", freq="h", inclusive="left")
+    local = pd.date_range(
+        f"{year}-01-01", f"{year + 1}-01-01", freq="h", inclusive="left"
+    )
     utc = (local - offset).tz_localize("UTC")
-    # Splitting by half-year keeps each BA request below EIA's 5,000-row cap.
-    first_half = local.month <= 6
-    demand = pd.concat([_request(ba, utc[first_half], key), _request(ba, utc[~first_half], key)])
+    # Shorter requests reduce the size of each response and isolate outages.
+    quarter = local.quarter
+    demand = pd.concat([_request(ba, utc[quarter == q], key) for q in range(1, 5)])
     days = demand.to_numpy().reshape(-1, 24)
     complete = np.all(np.isfinite(days) & (days > 0), axis=1)
-    seasons = np.array([MONTH_SEASON.get(month, "shoulder") for month in local.month[::24]])
+    seasons = np.array(
+        [MONTH_SEASON.get(month, "shoulder") for month in local.month[::24]]
+    )
     shapes, day_counts = {}, {}
     for season in ("summer", "winter", "shoulder"):
         selected = seasons == season
         valid = complete & selected
         day_counts[season] = int(valid.sum())
         if valid.sum() < 0.95 * selected.sum():
-            raise EIAError(f"EIA-930 has only {valid.sum()}/{selected.sum()} complete "
-                           f"{season} days for {ba} in {year}. Choose a different historical year.")
+            raise EIAError(
+                f"EIA-930 has only {valid.sum()}/{selected.sum()} complete "
+                f"{season} days for {ba} in {year}. Choose a different historical year."
+            )
         shapes[season] = days[valid].mean(axis=0)
     # Preserve the scenario's modeled peak scale using observed shapes, while
     # retaining the relative peaks of the three representative seasonal days.
@@ -105,29 +187,90 @@ def _shape(ba, year, offset_h, key):
 def organic_load_shapes(case_name, states, year, offset_h, key):
     """Return season/state hourly factors and web-safe source metadata."""
     if not key:
-        raise EIAError("Set EIA_API_KEY in serc_battery_planner/.env and restart the website.")
+        raise EIAError(
+            "Set EIA_API_KEY in serc_battery_planner/.env and restart the website."
+        )
     if case_name == "memphis":
         proxies = dict.fromkeys(states, "TVA")
     else:
         unknown = set(states) - STATE_PROXY.keys()
         if unknown:
-            raise EIAError(f"Missing EIA-930 demand-shape proxies for {', '.join(sorted(unknown))}.")
+            raise EIAError(
+                f"Missing EIA-930 demand-shape proxies for {', '.join(sorted(unknown))}."
+            )
         proxies = {state: STATE_PROXY[state] for state in states}
-    by_ba = {ba: _shape(ba, year, offset_h, key) for ba in sorted(set(proxies.values()))}
+    by_ba = {
+        ba: _shape(ba, year, offset_h, key) for ba in sorted(set(proxies.values()))
+    }
     return (
-        {season: {state: by_ba[ba][0][season] for state, ba in proxies.items()}
-         for season in ("summer", "winter", "shoulder")},
-        dict(source="EIA-930", year=year, utc_offset_h=offset_h, state_proxies=proxies,
-             complete_days_by_ba={ba: counts for ba, (_, counts) in by_ba.items()}),
+        {
+            season: {state: by_ba[ba][0][season] for state, ba in proxies.items()}
+            for season in ("summer", "winter", "shoulder")
+        },
+        dict(
+            source="EIA-930",
+            year=year,
+            utc_offset_h=offset_h,
+            state_proxies=proxies,
+            complete_days_by_ba={ba: counts for ba, (_, counts) in by_ba.items()},
+        ),
     )
 
 
 def attach_shapes(profiles, shapes, step_h):
     """Add EIA organic factors without changing any weather profile fields."""
+
     def block_mean(values):
         hourly = np.asarray(values).reshape(-1, step_h).mean(axis=1)
         return np.repeat(hourly, step_h)
 
-    return {day: dict(p, organic_load_by_state={
-        state: block_mean(values) for state, values in shapes[p.get("base", day)].items()
-    }) for day, p in profiles.items()}
+    return {
+        day: dict(
+            p,
+            organic_load_by_state={
+                state: block_mean(values)
+                for state, values in shapes[p.get("base", day)].items()
+            },
+        )
+        for day, p in profiles.items()
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="Check the website's EIA-930 connection using TVA."
+    )
+    parser.add_argument(
+        "--year", type=int, default=date.today().year - 1, help="historical demand year"
+    )
+    parser.add_argument(
+        "--full-year",
+        action="store_true",
+        help="check the full default Memphis demand path after a one-day probe",
+    )
+    args = parser.parse_args()
+    if not 2019 <= args.year < date.today().year:
+        parser.error("Choose a completed historical year from 2019 onward.")
+    key = api_key()
+    if not key or key == "your_eia_api_key_here":
+        parser.error("Set your actual key in serc_battery_planner/.env or EIA_API_KEY.")
+    source = "process environment" if "EIA_API_KEY" in os.environ else ".env"
+    print(f"API key loaded from {source}.")
+    hours = pd.date_range(f"{args.year}-07-01 06:00", periods=24, freq="h", tz="UTC")
+    try:
+        demand = _request("TVA", hours, key)
+        if not np.all(np.isfinite(demand) & (demand > 0)):
+            raise EIAError("TVA probe returned missing or invalid demand hours.")
+        print(f"TVA one-day probe passed for July 1, {args.year}.")
+        if args.full_year:
+            _, counts = _shape("TVA", args.year, -6, key)
+            print(
+                "Complete TVA days by season: "
+                + ", ".join(f"{season}={days}" for season, days in counts.items())
+            )
+    except EIAError as exc:
+        parser.exit(1, f"{exc}\n")
+
+
+if __name__ == "__main__":
+    main()
