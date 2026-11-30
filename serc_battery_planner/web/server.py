@@ -31,6 +31,7 @@ sys.path.insert(0, str(ROOT))
 import case_loader as CL    # noqa: E402
 import config as C          # noqa: E402
 import demand as D          # noqa: E402
+import eia930 as EIA         # noqa: E402
 import optimizer as O       # noqa: E402
 import siting as S          # noqa: E402
 import weather as W         # noqa: E402
@@ -102,6 +103,7 @@ def meta(case_name="memphis") -> dict:
         battery_types={k: dict(v) for k, v in C.BATTERY_TYPES.items()},
         growth_presets=list(PRESETS), stress=list(W.STRESS), years=list(range(2026, 2036)),
         base_load_mw=float(case["load_mw"].sum()), states=sorted(set(n.state)),
+        eia930=dict(configured=bool(EIA.api_key()), default_year=WD.last_full_year()),
         weather=weather_meta(case, case_name, mapped),
     )
 
@@ -146,11 +148,12 @@ def weather_profiles(params: dict, case: dict, case_name: str, step_h: int):
                                line_ratings=bool(params.get("wx_line_ratings", True)))
 
 
-def weather_effect(case: dict, scen, inp, wx_info: dict) -> None:
+def weather_effect(case: dict, scen, inp, wx_info: dict, reference_profiles=None) -> None:
     """Add to wx_info what the real weather changed in the model inputs, against the built-in stylised days:
     solar and wind energy available, peak demand and thermal capacity. Shown on the page so a user can see the
     weather is in the model even when the battery answer does not move."""
-    stock = O.build_inputs(case, replace(scen, seasons=("summer", "winter", "shoulder")))
+    stock = O.build_inputs(case, replace(scen, seasons=("summer", "winter", "shoulder")),
+                           reference_profiles)
     day = np.array([p[0] for p in inp.periods])
     sday = np.array([p[0] for p in stock.periods])
     fuel = inp.gens.fuel.to_numpy()
@@ -188,6 +191,22 @@ def run(params: dict) -> dict:
     profiles, wx_info = weather_profiles(params, case, case_name, step_h)   # bundled real past weather replaces the stylised days
     if profiles is not None:
         stress = "Normal weather"
+    demand_source = params.get("demand_source", "builtin")
+    demand_info = dict(source="Built-in")
+    reference_profiles = None
+    if demand_source == "eia930":
+        historical_year = params.get("eia_year", WD.last_full_year())
+        if type(historical_year) is not int or not 2019 <= historical_year <= WD.last_full_year():
+            raise EIA.EIAError(f"EIA historical year must be from 2019 to {WD.last_full_year()}.")
+        offset = wx_info["utc_offset_h"] if wx_info else WD.std_offset_hours(WD.case_centre(case)[1])
+        shapes, demand_info = EIA.organic_load_shapes(
+            case_name, sorted(set(case["nodes"].state)), historical_year, offset, EIA.api_key(),
+        )
+        reference_profiles = EIA.attach_shapes(W.build_profiles(stress), shapes, step_h)
+        profiles = (reference_profiles if profiles is None else
+                    EIA.attach_shapes(profiles, shapes, step_h))
+    elif demand_source != "builtin":
+        raise EIA.EIAError("Demand source must be builtin or eia930.")
     scen = O.Scenario(
         year=year, growth_mult=gm, large_load_mult=lm, stress=stress, step_h=step_h,
         seasons=tuple(profiles) if profiles is not None else ("summer", "winter", "shoulder"),
@@ -205,7 +224,7 @@ def run(params: dict) -> dict:
                       profiles=profiles)
     inp, opt, base = res.inp, res.opt, res.base
     if wx_info is not None:
-        weather_effect(case, scen, inp, wx_info)
+        weather_effect(case, scen, inp, wx_info, reference_profiles)
     lim = inp.limits_t()                                          # (T, L): ratings can change hour by hour with weather
     load_pct_b = (np.abs(base.flows) / lim).max(axis=0) * 100
     load_pct_a = (np.abs(opt.flows) / lim).max(axis=0) * 100
@@ -238,6 +257,7 @@ def run(params: dict) -> dict:
         demand_by_state=[dict(year=int(r.year), state=r.state, peak_mw=round(float(r.peak_mw))) for r in traj.itertuples()],
         peak_load_mw=round(float(inp.load.sum(axis=1).max())), peak_available_mw=round(float(inp.pmax[inp.load.sum(axis=1).argmax()].sum())),
         solve_seconds=round(time.time() - t0, 1), n_periods=len(inp.periods), weather=wx_info,
+        demand=demand_info,
     )
     return out
 
@@ -279,7 +299,7 @@ class Handler(BaseHTTPRequestHandler):
                         if len(CACHE) > 40:
                             CACHE.pop(next(iter(CACHE)))
             self._send(200, json.dumps(CACHE[key]).encode())
-        except WD.WeatherError as exc:      # bad location / date, or the weather service is unreachable
+        except (WD.WeatherError, EIA.EIAError) as exc:
             self._send(400, json.dumps({"error": str(exc)}).encode())
         except Exception as exc:            # never leak a traceback to the browser
             traceback.print_exc()

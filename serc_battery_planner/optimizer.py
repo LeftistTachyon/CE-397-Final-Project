@@ -180,10 +180,13 @@ def build_inputs(case: dict, scen: Scenario, profiles: dict | None = None) -> In
             ca, cb = cell[net.a], cell[net.b]          # ... and of both ends of each line
         fuel_c = (p.get("fuel_c") or {}) if cell is not None else {}
         org_s = base + (organic - base) * (W.WINTER_GROWTH_BONUS if bs == "winter" else 1.0)
+        state_shapes = p.get("organic_load_by_state")
+        organic_shape = (p["peak_ratio"] * p["load"] if state_shapes is None else
+                         np.stack([state_shapes[state] for state in nodes.state], axis=1))
         for h in hours:
             periods.append((season, h))
             lf = p["load_c"][cell, h] if cell is not None and p.get("load_c") is not None else 1.0   # demand response by node
-            ld = (org_s * p["peak_ratio"] * p["load"][h] * lf + large * p["large"][h]) * p["load_mult"]
+            ld = (org_s * organic_shape[h] * lf + large * p["large"][h]) * p["load_mult"]
             rows_load.append(ld)
             wts.append(p["days"] * dt)
             av = C.AVAILABILITY[bs]

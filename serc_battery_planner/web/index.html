@@ -66,6 +66,13 @@ th:first-child,td:first-child{text-align:left}th:nth-child(2),td:nth-child(2),th
     <label>Study year <small>(demand grows from 2026)</small></label>
     <div class="row"><input type="range" id="year" min="2026" max="2035" value="2035"><output id="yearO">2035</output></div>
     <label>Growth scenario</label><select id="growth"></select>
+    <label for="demandSource">Hourly demand shape</label>
+    <select id="demandSource"><option value="builtin">Built-in shapes</option><option value="eia930">EIA-930 historical demand</option></select>
+    <div id="eiaSettings" hidden>
+      <label for="eiaYear">EIA historical year</label>
+      <input id="eiaYear" type="number" min="2019" step="1">
+    </div>
+    <div class="note" id="eiaNote"></div>
     <label>Data-center / large-load multiplier <small>(optional override)</small></label>
     <div class="row"><input type="range" id="llm" min="0" max="6" step="0.25" value="1"><output id="llmO">preset</output></div>
     <h3>Battery</h3>
@@ -315,6 +322,10 @@ function renderResults() {
   const r = RES, box = $("results"); if (!r) { box.innerHTML = ""; return; }
   const b = r.summary[0], a = r.summary[1], e = r.economics, tot = r.sites.reduce((s, x) => s + x.power_MW, 0), mwh = r.sites.reduce((s, x) => s + x.energy_MWh, 0);
   let h = "";
+  if (r.demand && r.demand.source === "EIA-930") {
+    const areas = [...new Set(Object.values(r.demand.state_proxies))].sort().map(esc).join(", ");
+    h += `<div class="note">Organic demand shape from EIA-930 ${r.demand.year} (${areas}), scaled to the modeled case.</div>`;
+  }
   if (!r.sites.length) h += `<div class="banner"><b>No batteries are economic for these inputs.</b> Peak load is ${fmt(r.peak_load_mw)} MW against ${fmt(r.peak_available_mw)} MW of available generation, with ${fmt(b.unresolved_overload_GWh, 1)} GWh of line overload. Try a later year, the “Data-center surge” scenario, a higher congestion value or retiring more coal.</div>`;
   h += `<div class="kpis">
     <div class="kpi"><span>Batteries</span><strong>${fmt(tot)} MW</strong><em>${fmt(mwh)} MWh · ${r.sites.length} sites</em></div>
@@ -345,7 +356,7 @@ function renderResults() {
       h += `<tr><td>${esc(d.label)}${d.is_event ? `<div class="note" style="margin:0">${esc(d.frequency_basis)}${d.source ? ` · <a href="${esc(d.source)}" target="_blank" rel="noopener">source</a>` : ""}</div>` : ""}</td><td>${d.days_per_year >= 10 ? fmt(d.days_per_year, d.days_per_year % 1 ? 1 : 0) : fmt(d.days_per_year, 2)}</td><td>${d.temp_min_c.toFixed(0)} to ${d.temp_max_c.toFixed(0)}</td><td>${spark(d.temp_c)}</td>
         <td${cls(d.solar_vs_builtin)}>${d.solar_vs_builtin == null ? "–" : pc(d.solar_vs_builtin)}</td><td${cls(d.wind_vs_builtin)}>${d.wind_vs_builtin == null ? "–" : pc(d.wind_vs_builtin)}</td>
         <td${cls(d.peak_demand_gw / d.builtin_peak_demand_gw)}>${d.peak_demand_gw.toFixed(1)} (${d.builtin_peak_demand_gw.toFixed(1)})</td><td${cls(d.thermal_gw / d.builtin_thermal_gw)}>${d.thermal_gw.toFixed(1)} (${d.builtin_thermal_gw.toFixed(1)})</td><td>${w.line_ratings ? pc(d.line_rating_min) + " to " + pc(d.line_rating_max) : "fixed"}</td></tr>`; }
-    h += `</table></div><div class="note">"Built-in" is the same day in the stylised profiles the program uses without real weather; event days are compared with the built-in day of their season. Every cell uses the same real dates. Solar, wind and line ratings come straight from the hourly weather at each cell. Demand and gas / coal capability change only on event days. ${w.severity ? `Each severity level is one real past day that stands for every day of that level in the ${w.record[0]}–${w.record[1]} record at the load centre (${w.lat}, ${w.lon}); levels are set by return period (config.py, severity_levels).` : `An event day counts for as many days a year as the ${w.record ? w.record[0] + "–" + w.record[1] + " " : ""}record at the load centre (${w.lat}, ${w.lon}) saw days at least that severe.`} Weather only moves the battery answer when the grid is short of power or congested. Use the “weather layer” menu above the map to see each cell. Response slopes are assumptions in config.py (WEATHER).</div></div>`;
+    h += `</table></div><div class="note">"Built-in" uses stylised weather for the same season and the same selected demand source. Every cell uses the same real dates. Solar, wind and line ratings come straight from the hourly weather at each cell. Weather adjustments to demand and gas / coal capability apply on event days. ${w.severity ? `Each severity level is one real past day that stands for every day of that level in the ${w.record[0]}–${w.record[1]} record at the load centre (${w.lat}, ${w.lon}); levels are set by return period (config.py, severity_levels).` : `An event day counts for as many days a year as the ${w.record ? w.record[0] + "–" + w.record[1] + " " : ""}record at the load centre (${w.lat}, ${w.lon}) saw days at least that severe.`} Weather only moves the battery answer when the grid is short of power or congested. Use the “weather layer” menu above the map to see each cell. Response slopes are assumptions in config.py (WEATHER).</div></div>`;
   }
   const yrs = r.demand_by_state, st = [...new Set(yrs.map(d => d.state))];
   const val = (y, s) => (yrs.find(d => d.year === y && d.state === s) || {}).peak_mw || 0;
@@ -368,6 +379,8 @@ async function run() {
   const btn = $("run"); btn.disabled = true; $("status").className = ""; const eta = META.eta_seconds[{3: 0, 2: 1, 1: 2}[+$("step").value]]; $("status").textContent = `Optimising… expect about ${eta < 90 ? eta + " seconds" : Math.round(eta / 60) + " minutes"} for this case and resolution.`;
   const body = {case: $("case").value, year: +$("year").value, growth: $("growth").value, battery_type: $("btype").value, total_mw: +$("total").value, site_cap_mw: +$("cap").value,
     stress: $("stress").value, gas_price: +$("gas").value, congestion_value: +$("cong").value, voll: +$("voll").value, coal_retire_mult: +$("coal").value, tx_growth_pct: +$("tx").value, step_h: +$("step").value};
+  body.demand_source = $("demandSource").value;
+  if (body.demand_source === "eia930") body.eia_year = +$("eiaYear").value;
   if ($("llm").dataset.touched) body.large_load_mult = +$("llm").value;
   if (wxSev()) Object.assign(body, {weather_mode: "severity", stress: "Normal weather", wx_max_level: +$("wxlevel").value, wx_line_ratings: $("wxlines").checked});
   else if (wxReal()) Object.assign(body, {weather_mode: "events", stress: "Normal weather", wx_events: [...document.querySelectorAll(".wxevent:checked")].map(x => x.value),
@@ -382,11 +395,21 @@ async function run() {
 
 function bindOut(id, out, f = x => x) { const i = $(id); const u = () => { $(out).textContent = f(i.value); }; i.addEventListener("input", u); u(); }
 
+function demandUI() {
+  const available = META.eia930.configured, source = $("demandSource");
+  source.querySelector('[value="eia930"]').disabled = !available;
+  if (!available) source.value = "builtin";
+  const eia = source.value === "eia930";
+  $("eiaSettings").hidden = !eia;
+  $("eiaNote").textContent = !available ? "EIA-930 needs an API key on the server." :
+    eia ? "The historical year supplies hourly shapes. The study year controls modeled growth." : "";
+}
+
 async function loadMeta(c) {
   const resp = await fetch("/api/meta?case=" + encodeURIComponent(c));
   const m = await resp.json(); if (!resp.ok) throw new Error(m.error || "could not load case");
   META = m; RES = null; if (m.has_map) setupProj(); renderResults(); fillWxLayer();
-  wxFill(m.weather);
+  wxFill(m.weather); demandUI();
   $("total").value = m.defaults.total_mw; $("cap").value = m.defaults.site_cap_mw;
   let note = `${m.states.length} states · ${fmt(m.base_load_mw)} MW base load · ${m.nodes.length} nodes · ${m.lines.a.length} lines.`;
   if (m.has_map && m.direct_coord_share < 0.999) note += ` ${Math.round(m.direct_coord_share * 100)}% of nodes have exported coordinates; the rest are interpolated.`;
@@ -400,6 +423,9 @@ async function init() {
   for (const g of first.growth_presets) $("growth").add(new Option(g, g, false, g === "Base"));
   for (const t of Object.keys(first.battery_types)) $("btype").add(new Option(t, t, false, t === "Li-ion LFP 4h"));
   for (const s of first.stress) $("stress").add(new Option(s, s));
+  $("eiaYear").max = $("eiaYear").value = first.eia930.default_year;
+  if (first.eia930.configured) $("demandSource").value = "eia930";
+  $("demandSource").addEventListener("change", demandUI); demandUI();
   $("wxmode").addEventListener("change", wxUI);
   $("wxlayer").addEventListener("change", drawMap);
   const bn = () => { const p = META.battery_types[$("btype").value]; $("bnote").textContent = `${p.duration_h} h · $${p.capex_per_kw}/kW + $${p.capex_per_kwh}/kWh · ${Math.round(p.round_trip_eff * 100)}% round-trip · ${p.life_years}-yr life (placeholder costs)`; };

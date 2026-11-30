@@ -47,7 +47,7 @@ because the model optimises independent 24-hour days.
 bus-year, plus the assumptions with evidence tags). Merge on the PowerWorld bus number.
 
 ## The website (Memphis-area case, real map)
-Needs Python 3.9+ and three packages (numpy, pandas, scipy). Easiest on Mac/Linux:
+Install the dependencies in `requirements-web.txt`. Easiest on Mac/Linux:
 ```bash
 cd serc_battery_planner
 bash run_web.sh            # makes a private .venv, installs the packages, runs tests, starts the server
@@ -72,6 +72,38 @@ see below): lines coloured by loading (before/after), new data-centre loads,
 numbered battery sites, plus a ranked table, benefit breakdown and tooltips. ~10-20 s per run at 2-3 hour resolution.
 `/api/meta` and `/api/run` are plain JSON, so any front end can reuse them. Before exposing it publicly add authentication,
 rate limiting and a job queue (the server runs one solve at a time and caches identical requests).
+
+### EIA-930 hourly demand
+
+Place a local `.env` file beside `requirements-web.txt` in `serc_battery_planner/`.
+Copy `.env.example` and replace the placeholder with the server's EIA Open Data API key:
+
+```dotenv
+EIA_API_KEY=your_eia_api_key_here
+```
+
+The repository already ignores `.env`. Keep the key on the server. A process-level
+`EIA_API_KEY` takes precedence over the local file. Reinstall `requirements-web.txt`
+and restart the server. In the website, check **Demand → Hourly demand shape** and
+choose **EIA-930 historical demand** and a complete historical year. The website
+selects EIA-930 when a key is configured. For a direct API call, set
+`"demand_source": "eia930", "eia_year": 2025` in the run request.
+
+The server fetches reported hourly balancing-authority demand, converts the
+hour-ending UTC labels to interval starts, and averages complete days by season.
+At coarser resolutions, each model interval uses the mean across its constituent
+hours. It normalizes each authority's shapes to the highest hour across its three
+representative days and applies them to modeled organic load. Memphis uses TVA as
+a proxy. The SERC case uses the state-to-authority proxies in `eia930.py`.
+These geographic proxies drive the shape, while the case sets the load scale,
+growth, and large-load assumptions. Historical weather scenarios keep their
+temperature adjustments and use the EIA shape for the corresponding season.
+The historical EIA year and the forecast study year can differ.
+
+Run results include the source, year, proxy assignments, and complete-day counts
+in the `demand` field. If a selected series has fewer than 95% complete days in any
+season, the server reports an error so you can choose another year or explicitly
+select Built-in shapes. Returning to a cached year normally avoids repeated downloads.
 
 ## Basemap
 The map sits on standard web-map tiles drawn behind the grid, using the Web-Mercator projection so substations land on their true

@@ -5,3 +5,5 @@ matplotlib>=3.7
 streamlit>=1.32
 plotly>=5.18
 # esa>=1.3         # optional, Windows only: PowerWorld SimAuto bridge for powerworld_validate.py
+
+python-dotenv>=1.0  # server-side EIA-930 configuration
