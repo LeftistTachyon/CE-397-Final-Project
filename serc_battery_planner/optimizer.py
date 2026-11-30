@@ -15,6 +15,7 @@ Batteries are chosen from a candidate node set (screened by LMP spread/congestio
 the LP itself. LMPs are recovered from the duals of the nodal balance rows, so consumer payments
 (sum LMP x load) can be reported next to production cost.
 """
+
 from __future__ import annotations
 
 import time
@@ -41,24 +42,42 @@ class Scenario:
     stress: str = "Normal weather"
     solar_mult: float = 1.0
     coal_retire_mult: float = 1.0
-    fuel_price: dict = field(default_factory=dict)          # overrides $/MMBtu
+    fuel_price: dict = field(default_factory=dict)  # overrides $/MMBtu
     custom_large_loads: list = field(default_factory=list)  # [{'node': idx, 'gw': x}]
     seasons: tuple = ("summer", "winter", "shoulder")
-    step_h: int = 1                                         # time resolution: 1 = hourly, 2/3/4 = faster, coarser
-    congestion_value: float = 500.0                         # $/MWh value of relieving a line overload (= cost of the
-                                                            # fix you cannot build in time: redispatch/curtail/upgrade)
-    voll: float = C.VOLL                                    # $/MWh value of lost load (reliability value of avoided shedding)
-    nodal_shed: bool = True                                 # lost load can occur at each load node (False = one system-wide slack)
-    allow_interchange: bool = True                          # keep ties as priced import/export ports
-    tie_use_frac: float = 0.3                               # share of tie thermal capacity usable (neighbours' limits)
-    import_price: float = 60.0                              # $/MWh paid for extra imports (neighbour marginal cost + wheeling)
-    export_price: float = 25.0                              # $/MWh credited for extra exports (must be <= import_price)
-    max_net_import_mw: float | None = None                  # optional cap on the region's total net import
-    gas_mult: float = 1.0                                   # scale new-gas additions
-    tx_growth: float | None = None                          # per-year backbone growth (default demand.TX_GROWTH_PER_YEAR)
-    line_rating_mult: float | None = None                   # None -> case default (1.15 for the reduced SERC case, 1.0 for a full case)
-                                                            # (SERC case: 1.15 allowance for omitted lower-voltage paths,
-                                                            #  calibrated so the 2026 base case is overload-free)
+    step_h: int = 1  # time resolution: 1 = hourly, 2/3/4 = faster, coarser
+    congestion_value: float = (
+        500.0  # $/MWh value of relieving a line overload (= cost of the
+    )
+    # fix you cannot build in time: redispatch/curtail/upgrade)
+    voll: float = (
+        C.VOLL
+    )  # $/MWh value of lost load (reliability value of avoided shedding)
+    nodal_shed: bool = (
+        True  # lost load can occur at each load node (False = one system-wide slack)
+    )
+    allow_interchange: bool = True  # keep ties as priced import/export ports
+    tie_use_frac: float = (
+        0.3  # share of tie thermal capacity usable (neighbours' limits)
+    )
+    import_price: float = (
+        60.0  # $/MWh paid for extra imports (neighbour marginal cost + wheeling)
+    )
+    export_price: float = (
+        25.0  # $/MWh credited for extra exports (must be <= import_price)
+    )
+    max_net_import_mw: float | None = (
+        None  # optional cap on the region's total net import
+    )
+    gas_mult: float = 1.0  # scale new-gas additions
+    tx_growth: float | None = (
+        None  # per-year backbone growth (default demand.TX_GROWTH_PER_YEAR)
+    )
+    line_rating_mult: float | None = (
+        None  # None -> case default (1.15 for the reduced SERC case, 1.0 for a full case)
+    )
+    # (SERC case: 1.15 allowance for omitted lower-voltage paths,
+    #  calibrated so the 2026 base case is overload-free)
 
 
 @dataclass
@@ -75,7 +94,8 @@ class BatterySpec:
 
     @classmethod
     def from_type(cls, name: str, **overrides) -> "BatterySpec":
-        p = dict(C.BATTERY_TYPES[name]); p.update(overrides)
+        p = dict(C.BATTERY_TYPES[name])
+        p.update(overrides)
         return cls(name=name, **p)
 
     @property
@@ -85,7 +105,9 @@ class BatterySpec:
 
     @property
     def annual_cost_per_mw(self) -> float:
-        capex = (self.capex_per_kw + self.capex_per_kwh * self.duration_h) * 1000.0   # $/MW
+        capex = (
+            self.capex_per_kw + self.capex_per_kwh * self.duration_h
+        ) * 1000.0  # $/MW
         return capex * self.crf + self.fom_per_kw_year * 1000.0
 
     @property
@@ -101,32 +123,40 @@ class Network:
         self.nodes, self.lines = nodes, lines
         self.N, self.L = len(nodes), len(lines)
         self.a, self.b = lines.a.to_numpy(), lines.b.to_numpy()
-        self.bsus = 1.0 / lines.x.to_numpy()                      # pu susceptance
-        A = sp.coo_matrix((np.r_[np.ones(self.L), -np.ones(self.L)],
-                           (np.r_[np.arange(self.L), np.arange(self.L)], np.r_[self.a, self.b])),
-                          shape=(self.L, self.N)).tocsr()
+        self.bsus = 1.0 / lines.x.to_numpy()  # pu susceptance
+        A = sp.coo_matrix(
+            (
+                np.r_[np.ones(self.L), -np.ones(self.L)],
+                (np.r_[np.arange(self.L), np.arange(self.L)], np.r_[self.a, self.b]),
+            ),
+            shape=(self.L, self.N),
+        ).tocsr()
         self.A = A
-        self.Bmw = (A.T @ sp.diags(self.bsus * BASE_MVA) @ A).tocsr()   # MW / rad
+        self.Bmw = (A.T @ sp.diags(self.bsus * BASE_MVA) @ A).tocsr()  # MW / rad
         self.ref = 0
 
 
 @dataclass
 class Inputs:
     net: Network
-    periods: list                 # [(season, hour)]
-    weights: np.ndarray           # days/yr per period
+    periods: list  # [(season, hour)]
+    weights: np.ndarray  # days/yr per period
     day_len: int
-    load: np.ndarray              # (T, N) MW
-    bi: np.ndarray                # (N,) boundary inflow MW
-    gens: pd.DataFrame            # aggregated gens (node, fuel, state, mc, pmax_nameplate)
-    pmax: np.ndarray              # (T, G)
-    pmin: np.ndarray              # (T, G)
-    limit: np.ndarray             # (L,)
+    load: np.ndarray  # (T, N) MW
+    bi: np.ndarray  # (N,) boundary inflow MW
+    gens: pd.DataFrame  # aggregated gens (node, fuel, state, mc, pmax_nameplate)
+    pmax: np.ndarray  # (T, G)
+    pmin: np.ndarray  # (T, G)
+    limit: np.ndarray  # (L,)
     scenario: Scenario
-    dt: float = 1.0               # hours per period
-    tie_cap: np.ndarray | None = None   # (N,) thermal capacity of interconnections at each node (MW)
-    limit_mult: np.ndarray | None = None   # weather multiplier on line limits (ambient-adjusted ratings):
-                                           # (T,) one value per period, or (T, L) one per period and line
+    dt: float = 1.0  # hours per period
+    tie_cap: np.ndarray | None = (
+        None  # (N,) thermal capacity of interconnections at each node (MW)
+    )
+    limit_mult: np.ndarray | None = (
+        None  # weather multiplier on line limits (ambient-adjusted ratings):
+    )
+    # (T,) one value per period, or (T, L) one per period and line
 
     def limits_t(self) -> np.ndarray:
         """(T, L) line limits in each period (static limit x that period's weather multiplier)."""
@@ -140,8 +170,13 @@ def aggregate_gens(g: pd.DataFrame) -> pd.DataFrame:
     g = g.copy()
     g["w"] = g.pmax.clip(lower=1e-6)
     g["mcw"] = g.mc * g.w
-    agg = g.groupby(["node", "fuel"], as_index=False).agg(pmax=("pmax", "sum"), mcw=("mcw", "sum"), w=("w", "sum"),
-                                                           state=("state", "first"), pg=("pg", "sum"))
+    agg = g.groupby(["node", "fuel"], as_index=False).agg(
+        pmax=("pmax", "sum"),
+        mcw=("mcw", "sum"),
+        w=("w", "sum"),
+        state=("state", "first"),
+        pg=("pg", "sum"),
+    )
     agg["mc"] = agg.mcw / agg.w
     return agg[["node", "fuel", "state", "mc", "pmax", "pg"]].reset_index(drop=True)
 
@@ -151,16 +186,28 @@ def build_inputs(case: dict, scen: Scenario, profiles: dict | None = None) -> In
     nodes = case["nodes"]
     # --- generator fleet for this year
     import case_loader as CL
+
     gens = case["gens"].copy()
     gens["mc"] = CL.marginal_cost(gens, scen.fuel_price)
-    gprice = scen.fuel_price.get('Natural Gas', C.FUEL_PRICE['Natural Gas'])
-    gens = D.retire_and_add(gens, nodes, scen.year, scen.solar_mult, scen.coal_retire_mult, gas_mult=scen.gas_mult, gas_price=gprice, share=case.get('state_share'))
+    gprice = scen.fuel_price.get("Natural Gas", C.FUEL_PRICE["Natural Gas"])
+    gens = D.retire_and_add(
+        gens,
+        nodes,
+        scen.year,
+        scen.solar_mult,
+        scen.coal_retire_mult,
+        gas_mult=scen.gas_mult,
+        gas_price=gprice,
+        share=case.get("state_share"),
+    )
     gens["mc"] = np.where(gens.fuel == "Solar", 0.0, gens.mc)
     txg = D.TX_GROWTH_PER_YEAR if scen.tx_growth is None else scen.tx_growth
     tx_mult = (1 + txg) ** max(scen.year - D.BASE_YEAR, 0)
     agg = aggregate_gens(gens)
     # --- load scenario
-    sc = D.build_load_scenario(case, scen.year, scen.growth_mult, scen.large_load_mult, scen.custom_large_loads)
+    sc = D.build_load_scenario(
+        case, scen.year, scen.growth_mult, scen.large_load_mult, scen.custom_large_loads
+    )
     base = case["load_mw"].astype(float)
     organic, large = sc.organic_mw.to_numpy(), sc.large_mw.to_numpy()
     prof = profiles or W.build_profiles(scen.stress)
@@ -171,49 +218,98 @@ def build_inputs(case: dict, scen: Scenario, profiles: dict | None = None) -> In
     g_region = np.array([W.region_of_state(s) for s in agg.state])
     for season in scen.seasons:
         p = prof[season]
-        bs = p.get("base", season)                     # extra weather days (events) inherit a base season
+        bs = p.get("base", season)  # extra weather days (events) inherit a base season
         # real weather (weather_data.py): every node has a weather cell; arrays below are (cells, 24)
         cell = p.get("cell")
         if cell is not None:
             cell = np.asarray(cell, int)
-            gcell = cell[agg.node.to_numpy()]          # weather cell of each generator block
-            ca, cb = cell[net.a], cell[net.b]          # ... and of both ends of each line
+            gcell = cell[agg.node.to_numpy()]  # weather cell of each generator block
+            ca, cb = cell[net.a], cell[net.b]  # ... and of both ends of each line
         fuel_c = (p.get("fuel_c") or {}) if cell is not None else {}
-        org_s = base + (organic - base) * (W.WINTER_GROWTH_BONUS if bs == "winter" else 1.0)
+        org_s = base + (organic - base) * (
+            W.WINTER_GROWTH_BONUS if bs == "winter" else 1.0
+        )
         state_shapes = p.get("organic_load_by_state")
-        organic_shape = (p["peak_ratio"] * p["load"] if state_shapes is None else
-                         np.stack([state_shapes[state] for state in nodes.state], axis=1))
+        organic_shape = (
+            p["peak_ratio"] * p["load"]
+            if state_shapes is None
+            else np.stack([state_shapes[state] for state in nodes.state], axis=1)
+        )
         for h in hours:
             periods.append((season, h))
-            lf = p["load_c"][cell, h] if cell is not None and p.get("load_c") is not None else 1.0   # demand response by node
-            ld = (org_s * organic_shape[h] * lf + large * p["large"][h]) * p["load_mult"]
+            lf = (
+                p["load_c"][cell, h]
+                if cell is not None and p.get("load_c") is not None
+                else 1.0
+            )  # demand response by node
+            ld = (org_s * organic_shape[h] * lf + large * p["large"][h]) * p[
+                "load_mult"
+            ]
             rows_load.append(ld)
             wts.append(p["days"] * dt)
             av = C.AVAILABILITY[bs]
             # a line is limited by its hotter end (the lower of the two ambient-adjusted ratings)
-            lmult.append(np.minimum(p["line_c"][ca, h], p["line_c"][cb, h]) if cell is not None and p.get("line_c") is not None else None)
+            lmult.append(
+                np.minimum(p["line_c"][ca, h], p["line_c"][cb, h])
+                if cell is not None and p.get("line_c") is not None
+                else None
+            )
             cap = np.zeros(len(agg))
             mn = np.zeros(len(agg))
             for k, (fuel, pmx, reg) in enumerate(zip(agg.fuel, agg.pmax, g_region)):
                 if fuel == "Solar":
-                    cap[k] = pmx * (p["solar_c"][gcell[k], h] if cell is not None else p["solar"][reg][h]) * p["solar_mult"]
+                    cap[k] = (
+                        pmx
+                        * (
+                            p["solar_c"][gcell[k], h]
+                            if cell is not None
+                            else p["solar"][reg][h]
+                        )
+                        * p["solar_mult"]
+                    )
                 elif fuel == "Wind":
-                    cap[k] = pmx * (p["wind_c"][gcell[k], h] if cell is not None else p["wind"][h])
+                    cap[k] = pmx * (
+                        p["wind_c"][gcell[k], h] if cell is not None else p["wind"][h]
+                    )
                 else:
-                    cap[k] = pmx * av.get(fuel, 0.8) * p["thermal_mult"] * (fuel_c[fuel][gcell[k], h] if fuel in fuel_c else 1.0)
+                    cap[k] = (
+                        pmx
+                        * av.get(fuel, 0.8)
+                        * p["thermal_mult"]
+                        * (fuel_c[fuel][gcell[k], h] if fuel in fuel_c else 1.0)
+                    )
                     if fuel == "Nuclear":
                         mn[k] = C.NUCLEAR_MUST_RUN * cap[k]
             pm.append(cap)
             pn.append(mn)
     T = len(periods)
     day_len = len(hours)
-    return Inputs(net=net, periods=periods, weights=np.array(wts, float), day_len=day_len,
-                  load=np.vstack(rows_load), bi=case["boundary_mw"].astype(float), gens=agg,
-                  pmax=np.vstack(pm), pmin=np.vstack(pn),
-                  limit=case["lines"].limit.to_numpy() * (scen.line_rating_mult if scen.line_rating_mult is not None else case.get('line_rating_mult', 1.15)) * tx_mult, scenario=scen, dt=dt,
-                  tie_cap=case.get("tie_cap_mw"),
-                  limit_mult=(np.vstack([np.ones(net.L) if m is None else m for m in lmult])
-                              if any(m is not None for m in lmult) else None))
+    return Inputs(
+        net=net,
+        periods=periods,
+        weights=np.array(wts, float),
+        day_len=day_len,
+        load=np.vstack(rows_load),
+        bi=case["boundary_mw"].astype(float),
+        gens=agg,
+        pmax=np.vstack(pm),
+        pmin=np.vstack(pn),
+        limit=case["lines"].limit.to_numpy()
+        * (
+            scen.line_rating_mult
+            if scen.line_rating_mult is not None
+            else case.get("line_rating_mult", 1.15)
+        )
+        * tx_mult,
+        scenario=scen,
+        dt=dt,
+        tie_cap=case.get("tie_cap_mw"),
+        limit_mult=(
+            np.vstack([np.ones(net.L) if m is None else m for m in lmult])
+            if any(m is not None for m in lmult)
+            else None
+        ),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -222,59 +318,94 @@ def build_inputs(case: dict, scen: Scenario, profiles: dict | None = None) -> In
 @dataclass
 class Result:
     status: str
-    objective: float   # $/yr incl. congestion penalty
-    prod_cost: float            # $/yr (fuel + VOM)
-    unserved_mwh: float         # MWh/yr
+    objective: float  # $/yr incl. congestion penalty
+    prod_cost: float  # $/yr (fuel + VOM)
+    unserved_mwh: float  # MWh/yr
     overload_mwh: float
     batt_annual_cost: float
-    consumer_payment: float     # $/yr  sum LMP x load
-    lmp: np.ndarray             # (T, N)
-    battery_mw: dict            # node -> MW
-    gen_dispatch: np.ndarray    # (T, G)
-    batt: dict                  # node -> dict(c,d,s arrays)
-    flows: np.ndarray           # (T, L)
+    consumer_payment: float  # $/yr  sum LMP x load
+    lmp: np.ndarray  # (T, N)
+    battery_mw: dict  # node -> MW
+    gen_dispatch: np.ndarray  # (T, G)
+    batt: dict  # node -> dict(c,d,s arrays)
+    flows: np.ndarray  # (T, L)
     solve_s: float
     iters: int
     active_lines: int
     load_mwh: float
-    interchange_cost: float = 0.0     # $/yr net cost of extra imports minus export credits
-    net_import: np.ndarray | None = None   # (T, N) net inflow over ties incl. base interchange
+    interchange_cost: float = 0.0  # $/yr net cost of extra imports minus export credits
+    net_import: np.ndarray | None = (
+        None  # (T, N) net inflow over ties incl. base interchange
+    )
     scenario: Scenario | None = None
     periods: list | None = None
     weights: np.ndarray | None = None
+    active_line_indices: np.ndarray | None = None
 
 
-def _solve_once(inp: Inputs, cand: np.ndarray, p_fixed: np.ndarray | None, spec: BatterySpec,
-                p_site_max: float, p_total_max: float, active: np.ndarray, want_duals: bool, time_limit=900,
-                p_existing: np.ndarray | None = None):
+def _solve_once(
+    inp: Inputs,
+    cand: np.ndarray,
+    p_fixed: np.ndarray | None,
+    spec: BatterySpec,
+    p_site_max: float,
+    p_total_max: float,
+    active: np.ndarray,
+    want_duals: bool,
+    time_limit=900,
+    p_existing: np.ndarray | None = None,
+):
     net, T, G, N = inp.net, len(inp.periods), len(inp.gens), inp.net.N
     K = len(cand)
     sc0 = inp.scenario
-    shn = np.where(inp.load.max(axis=0) > 0.5)[0] if sc0.nodal_shed else np.array([net.ref])
+    shn = (
+        np.where(inp.load.max(axis=0) > 0.5)[0]
+        if sc0.nodal_shed
+        else np.array([net.ref])
+    )
     nsh = len(shn)
-    nb = G + N + nsh                            # per-period block: g, theta, shed (at load nodes)
-    off_bat = T * nb                            # c,d,s blocks
+    nb = G + N + nsh  # per-period block: g, theta, shed (at load nodes)
+    off_bat = T * nb  # c,d,s blocks
     nbat = 3 * K
     off_P = off_bat + T * nbat
     nP = K
     n_act = len(active)
-    lim_t = inp.limits_t()                      # (T, L): ratings can differ by hour and by line with real weather
+    lim_t = (
+        inp.limits_t()
+    )  # (T, L): ratings can differ by hour and by line with real weather
     sc = inp.scenario
-    use_ports = bool(sc.allow_interchange and inp.tie_cap is not None and (inp.tie_cap > 0).any())
+    use_ports = bool(
+        sc.allow_interchange and inp.tie_cap is not None and (inp.tie_cap > 0).any()
+    )
     pnodes = np.where(inp.tie_cap > 0)[0] if use_ports else np.array([], int)
     Q = len(pnodes)
-    off_port = off_P + nP                       # (import, export) per tie node per t
-    off_ov = off_port + T * 2 * Q               # overload+ , overload- per active line per t
+    off_port = off_P + nP  # (import, export) per tie node per t
+    off_ov = off_port + T * 2 * Q  # overload+ , overload- per active line per t
     nvar = off_ov + 2 * n_act * T
 
-    def vg(t):  return t * nb
-    def vth(t): return t * nb + G
-    def vsh(t): return t * nb + G + N
-    def vc(t):  return off_bat + t * nbat
-    def vd(t):  return off_bat + t * nbat + K
-    def vs(t):  return off_bat + t * nbat + 2 * K
-    def vip(t): return off_port + t * 2 * Q
-    def vex(t): return off_port + t * 2 * Q + Q
+    def vg(t):
+        return t * nb
+
+    def vth(t):
+        return t * nb + G
+
+    def vsh(t):
+        return t * nb + G + N
+
+    def vc(t):
+        return off_bat + t * nbat
+
+    def vd(t):
+        return off_bat + t * nbat + K
+
+    def vs(t):
+        return off_bat + t * nbat + 2 * K
+
+    def vip(t):
+        return off_port + t * 2 * Q
+
+    def vex(t):
+        return off_port + t * 2 * Q + Q
 
     # --- objective & bounds
     cost = np.zeros(nvar)
@@ -283,50 +414,66 @@ def _solve_once(inp: Inputs, cand: np.ndarray, p_fixed: np.ndarray | None, spec:
     mc = inp.gens.mc.to_numpy()
     w = inp.weights
     for t in range(T):
-        cost[vg(t):vg(t) + G] = w[t] * mc
-        lb[vg(t):vg(t) + G] = inp.pmin[t]
-        ub[vg(t):vg(t) + G] = inp.pmax[t]
-        lb[vth(t):vth(t) + N] = -np.inf
+        cost[vg(t) : vg(t) + G] = w[t] * mc
+        lb[vg(t) : vg(t) + G] = inp.pmin[t]
+        ub[vg(t) : vg(t) + G] = inp.pmax[t]
+        lb[vth(t) : vth(t) + N] = -np.inf
         lb[vth(t) + net.ref] = 0.0
         ub[vth(t) + net.ref] = 0.0
-        cost[vsh(t):vsh(t) + nsh] = w[t] * sc0.voll
+        cost[vsh(t) : vsh(t) + nsh] = w[t] * sc0.voll
         if sc0.nodal_shed:
-            ub[vsh(t):vsh(t) + nsh] = inp.load[t, shn]          # cannot shed more than the node's load
+            ub[vsh(t) : vsh(t) + nsh] = inp.load[
+                t, shn
+            ]  # cannot shed more than the node's load
     if K:
         if p_fixed is None:
-            cost[off_P:off_P + K] = spec.annual_cost_per_mw
+            cost[off_P : off_P + K] = spec.annual_cost_per_mw
             ex = np.zeros(K) if p_existing is None else p_existing
-            lb[off_P:off_P + K] = ex
-            ub[off_P:off_P + K] = ex + p_site_max
+            lb[off_P : off_P + K] = ex
+            ub[off_P : off_P + K] = ex + p_site_max
         else:
-            lb[off_P:off_P + K] = p_fixed
-            ub[off_P:off_P + K] = p_fixed
-            cost[off_P:off_P + K] = 0.0
+            lb[off_P : off_P + K] = p_fixed
+            ub[off_P : off_P + K] = p_fixed
+            cost[off_P : off_P + K] = 0.0
     if Q:
         u = sc.tie_use_frac * inp.tie_cap[pnodes]
         b0 = inp.bi[pnodes]
         for t in range(T):
-            ub[vip(t):vip(t) + Q] = np.maximum(0.0, u - b0)
-            ub[vex(t):vex(t) + Q] = np.maximum(0.0, u + b0)
-            cost[vip(t):vip(t) + Q] = w[t] * sc.import_price
-            cost[vex(t):vex(t) + Q] = -w[t] * sc.export_price
+            ub[vip(t) : vip(t) + Q] = np.maximum(0.0, u - b0)
+            ub[vex(t) : vex(t) + Q] = np.maximum(0.0, u + b0)
+            cost[vip(t) : vip(t) + Q] = w[t] * sc.import_price
+            cost[vex(t) : vex(t) + Q] = -w[t] * sc.export_price
     if n_act:
         for t in range(T):
             o = off_ov + 2 * n_act * t
-            cost[o:o + 2 * n_act] = w[t] * inp.scenario.congestion_value
+            cost[o : o + 2 * n_act] = w[t] * inp.scenario.congestion_value
 
     # --- equality rows: nodal balance (T*N) + battery soc (T*K)
-    M = sp.coo_matrix((np.ones(G), (inp.gens.node.to_numpy(), np.arange(G))), shape=(N, G)).tocsr()
-    Dk = sp.coo_matrix((np.ones(K), (cand, np.arange(K))), shape=(N, K)).tocsr() if K else None
-    eye_ref = sp.coo_matrix((np.ones(nsh), (shn, np.arange(nsh))), shape=(N, nsh)).tocsr()
-    Dq = sp.coo_matrix((np.ones(Q), (pnodes, np.arange(Q))), shape=(N, Q)).tocsr() if Q else None
+    M = sp.coo_matrix(
+        (np.ones(G), (inp.gens.node.to_numpy(), np.arange(G))), shape=(N, G)
+    ).tocsr()
+    Dk = (
+        sp.coo_matrix((np.ones(K), (cand, np.arange(K))), shape=(N, K)).tocsr()
+        if K
+        else None
+    )
+    eye_ref = sp.coo_matrix(
+        (np.ones(nsh), (shn, np.arange(nsh))), shape=(N, nsh)
+    ).tocsr()
+    Dq = (
+        sp.coo_matrix((np.ones(Q), (pnodes, np.arange(Q))), shape=(N, Q)).tocsr()
+        if Q
+        else None
+    )
     Bneg = -net.Bmw
     blocks_r, blocks_c, blocks_v = [], [], []
     beq = np.zeros(T * N + T * K)
 
     def add(r0, c0, mat):
         mat = mat.tocoo()
-        blocks_r.append(mat.row + r0); blocks_c.append(mat.col + c0); blocks_v.append(mat.data)
+        blocks_r.append(mat.row + r0)
+        blocks_c.append(mat.col + c0)
+        blocks_v.append(mat.data)
 
     for t in range(T):
         r0 = t * N
@@ -339,7 +486,7 @@ def _solve_once(inp: Inputs, cand: np.ndarray, p_fixed: np.ndarray | None, spec:
         if Q:
             add(r0, vip(t), Dq)
             add(r0, vex(t), -Dq)
-        beq[r0:r0 + N] = inp.load[t] - inp.bi
+        beq[r0 : r0 + N] = inp.load[t] - inp.bi
     if K:
         eta = np.sqrt(spec.round_trip_eff)
         dl = inp.day_len
@@ -352,8 +499,13 @@ def _solve_once(inp: Inputs, cand: np.ndarray, p_fixed: np.ndarray | None, spec:
             add(r0, vs(t), -ik)
             add(r0, vc(t), -eta * inp.dt * ik)
             add(r0, vd(t), (inp.dt / eta) * ik)
-    Aeq = sp.coo_matrix((np.concatenate(blocks_v), (np.concatenate(blocks_r), np.concatenate(blocks_c))),
-                        shape=(T * N + T * K, nvar)).tocsr()
+    Aeq = sp.coo_matrix(
+        (
+            np.concatenate(blocks_v),
+            (np.concatenate(blocks_r), np.concatenate(blocks_c)),
+        ),
+        shape=(T * N + T * K, nvar),
+    ).tocsr()
 
     # --- inequality rows: battery power/energy links (3*T*K), budget (1), line limits (2*n_act*T)
     ir, ic, iv, bub = [], [], [], []
@@ -362,13 +514,18 @@ def _solve_once(inp: Inputs, cand: np.ndarray, p_fixed: np.ndarray | None, spec:
         for t in range(T):
             for blk, (fn, coef) in enumerate([(vc, 1.0), (vd, 1.0), (vs, 1.0)]):
                 rows = nrow + np.arange(K)
-                ir.append(rows); ic.append(fn(t) + np.arange(K)); iv.append(np.full(K, 1.0))
-                ir.append(rows); ic.append(off_P + np.arange(K))
+                ir.append(rows)
+                ic.append(fn(t) + np.arange(K))
+                iv.append(np.full(K, 1.0))
+                ir.append(rows)
+                ic.append(off_P + np.arange(K))
                 iv.append(np.full(K, -(spec.duration_h if blk == 2 else 1.0)))
                 bub.append(np.zeros(K))
                 nrow += K
         if p_fixed is None:
-            ir.append(np.full(K, nrow)); ic.append(off_P + np.arange(K)); iv.append(np.ones(K))
+            ir.append(np.full(K, nrow))
+            ic.append(off_P + np.arange(K))
+            iv.append(np.ones(K))
             bub.append(np.array([p_total_max]))
             nrow += 1
     if Q and sc.max_net_import_mw is not None:
@@ -387,30 +544,80 @@ def _solve_once(inp: Inputs, cand: np.ndarray, p_fixed: np.ndarray | None, spec:
             rows_m = nrow + n_act + np.arange(n_act)
             # +flow - ov+ <= limit
             for rws, sgn, ovo in ((rows_p, 1.0, 0), (rows_m, -1.0, n_act)):
-                ir.append(rws); ic.append(vth(t) + net.a[active]); iv.append(sgn * ba)
-                ir.append(rws); ic.append(vth(t) + net.b[active]); iv.append(-sgn * ba)
-                ir.append(rws); ic.append(o + ovo + np.arange(n_act)); iv.append(np.full(n_act, -1.0))
+                ir.append(rws)
+                ic.append(vth(t) + net.a[active])
+                iv.append(sgn * ba)
+                ir.append(rws)
+                ic.append(vth(t) + net.b[active])
+                iv.append(-sgn * ba)
+                ir.append(rws)
+                ic.append(o + ovo + np.arange(n_act))
+                iv.append(np.full(n_act, -1.0))
                 bub.append(lim_t[t, active])
             nrow += 2 * n_act
     if nrow:
-        Aub = sp.coo_matrix((np.concatenate(iv), (np.concatenate(ir), np.concatenate(ic))), shape=(nrow, nvar)).tocsr()
+        Aub = sp.coo_matrix(
+            (np.concatenate(iv), (np.concatenate(ir), np.concatenate(ic))),
+            shape=(nrow, nvar),
+        ).tocsr()
         bub = np.concatenate(bub)
     else:
         Aub, bub = None, None
 
-    bounds = [(None if np.isneginf(l) else l, None if np.isinf(u) else u) for l, u in zip(lb, ub)]
+    bounds = np.column_stack((lb, ub))
     t0 = time.time()
-    res = linprog(cost / 1e3, A_ub=Aub, b_ub=bub, A_eq=Aeq, b_eq=beq, bounds=bounds,
-                  method="highs-ipm", options=dict(time_limit=time_limit, presolve=True))
+    res = linprog(
+        cost / 1e3,
+        A_ub=Aub,
+        b_ub=bub,
+        A_eq=Aeq,
+        b_eq=beq,
+        bounds=bounds,
+        method="highs-ipm",
+        options=dict(time_limit=time_limit, presolve=True),
+    )
     dt = time.time() - t0
-    return res, dt, dict(T=T, G=G, N=N, K=K, Q=Q, nsh=nsh, pnodes=pnodes, vip=vip, vex=vex, vg=vg, vth=vth, vsh=vsh, vc=vc, vd=vd, vs=vs, off_P=off_P,
-                         off_ov=off_ov, n_act=n_act)
+    return (
+        res,
+        dt,
+        dict(
+            T=T,
+            G=G,
+            N=N,
+            K=K,
+            Q=Q,
+            nsh=nsh,
+            pnodes=pnodes,
+            vip=vip,
+            vex=vex,
+            vg=vg,
+            vth=vth,
+            vsh=vsh,
+            vc=vc,
+            vd=vd,
+            vs=vs,
+            off_P=off_P,
+            off_ov=off_ov,
+            n_act=n_act,
+        ),
+    )
 
 
-def solve(inp: Inputs, cand=None, p_fixed=None, spec: BatterySpec | None = None, p_site_max=500.0,
-          p_total_max=5000.0, max_iter=10, verbose=True, p_existing=None) -> Result:
+def solve(
+    inp: Inputs,
+    cand=None,
+    p_fixed=None,
+    spec: BatterySpec | None = None,
+    p_site_max=500.0,
+    p_total_max=5000.0,
+    max_iter=10,
+    verbose=True,
+    p_existing=None,
+    initial_active_lines=None,
+) -> Result:
     """Solve the co-optimisation. `cand` = candidate battery nodes (array of node idx).
-    If `p_fixed` (MW per candidate) is given, batteries are fixed and only operation is optimised."""
+    If `p_fixed` (MW per candidate) is given, batteries are fixed and only operation is optimised.
+    """
     spec = spec or BatterySpec()
     cand = np.array(cand if cand is not None else [], int)
     net = inp.net
@@ -418,24 +625,43 @@ def solve(inp: Inputs, cand=None, p_fixed=None, spec: BatterySpec | None = None,
 
     # initial active lines: those loaded > 70% in the calibrated base case
     lines = net.lines
-    base_f = np.abs(lines.flow_reduced.to_numpy()) if "flow_reduced" in lines else np.zeros(net.L)
-    lim_t = inp.limits_t()                                          # (T, L): weather can change ratings hour by hour
+    base_f = (
+        np.abs(lines.flow_reduced.to_numpy())
+        if "flow_reduced" in lines
+        else np.zeros(net.L)
+    )
+    lim_t = inp.limits_t()  # (T, L): weather can change ratings hour by hour
     active = np.where(base_f > 0.7 * lim_t.min(axis=0))[0]
+    if initial_active_lines is not None:
+        active = np.union1d(active, initial_active_lines)
     t_total = 0.0
     for it in range(1, max_iter + 1):
-        res, dt, ix = _solve_once(inp, cand, p_fixed, spec, p_site_max, p_total_max, active, True, p_existing=p_existing)
+        solved_active = active
+        res, dt, ix = _solve_once(
+            inp,
+            cand,
+            p_fixed,
+            spec,
+            p_site_max,
+            p_total_max,
+            active,
+            True,
+            p_existing=p_existing,
+        )
         t_total += dt
         if res.status != 0:
             raise RuntimeError(f"LP failed: {res.message}")
         x = res.x
-        th = np.vstack([x[ix["vth"](t):ix["vth"](t) + N] for t in range(T)])
+        th = np.vstack([x[ix["vth"](t) : ix["vth"](t) + N] for t in range(T)])
         flows = (th[:, net.a] - th[:, net.b]) * net.bsus * BASE_MVA
         viol = np.abs(flows) - lim_t * (1 + 1e-4)
         vmax = viol.max(axis=0)
         newv = np.where(vmax > 1.0)[0]
         newv = np.setdiff1d(newv, active)
         if verbose:
-            print(f"    iter {it}: obj={res.fun*1e3/1e6:,.1f} M$  active_lines={len(active)}  new_violations={len(newv)}  ({dt:.1f}s)")
+            print(
+                f"    iter {it}: obj={res.fun*1e3/1e6:,.1f} M$  active_lines={len(active)}  new_violations={len(newv)}  ({dt:.1f}s)"
+            )
         if len(newv) == 0:
             break
         newv = newv[np.argsort(-vmax[newv])][:250]
@@ -443,23 +669,26 @@ def solve(inp: Inputs, cand=None, p_fixed=None, spec: BatterySpec | None = None,
 
     # --- extract
     K, w = len(cand), inp.weights
-    g = np.vstack([x[ix["vg"](t):ix["vg"](t) + G] for t in range(T)])
-    shed = np.array([x[ix["vsh"](t):ix["vsh"](t) + ix["nsh"]].sum() for t in range(T)])
-    Pk = x[ix["off_P"]:ix["off_P"] + K] if K else np.array([])
+    g = np.vstack([x[ix["vg"](t) : ix["vg"](t) + G] for t in range(T)])
+    shed = np.array(
+        [x[ix["vsh"](t) : ix["vsh"](t) + ix["nsh"]].sum() for t in range(T)]
+    )
+    Pk = x[ix["off_P"] : ix["off_P"] + K] if K else np.array([])
     batt = {}
     for j, nd in enumerate(cand):
         if Pk[j] > 1e-3:
             batt[int(nd)] = dict(
                 c=np.array([x[ix["vc"](t) + j] for t in range(T)]),
                 d=np.array([x[ix["vd"](t) + j] for t in range(T)]),
-                s=np.array([x[ix["vs"](t) + j] for t in range(T)]))
+                s=np.array([x[ix["vs"](t) + j] for t in range(T)]),
+            )
     ov = 0.0
     if ix["n_act"]:
         for t in range(T):
             o = ix["off_ov"] + 2 * ix["n_act"] * t
-            ov += w[t] * x[o:o + 2 * ix["n_act"]].sum()
+            ov += w[t] * x[o : o + 2 * ix["n_act"]].sum()
     # LMPs: duals of nodal balance rows (res.eqlin.marginals, in k$ per MW-period-weight) -> $/MWh
-    marg = res.eqlin.marginals[:T * N].reshape(T, N)
+    marg = res.eqlin.marginals[: T * N].reshape(T, N)
     lmp = marg * 1e3 / w[:, None]
     mcv = inp.gens.mc.to_numpy()
     sc = inp.scenario
@@ -468,20 +697,42 @@ def solve(inp: Inputs, cand=None, p_fixed=None, spec: BatterySpec | None = None,
     net_imp[:] = inp.bi[None, :]
     ic_cost = 0.0
     if Q:
-        ip = np.vstack([x[ix["vip"](t):ix["vip"](t) + Q] for t in range(T)])
-        ex = np.vstack([x[ix["vex"](t):ix["vex"](t) + Q] for t in range(T)])
+        ip = np.vstack([x[ix["vip"](t) : ix["vip"](t) + Q] for t in range(T)])
+        ex = np.vstack([x[ix["vex"](t) : ix["vex"](t) + Q] for t in range(T)])
         net_imp[:, pn] += ip - ex
-        ic_cost = float((w[:, None] * (ip * sc.import_price - ex * sc.export_price)).sum())
-    prod = float((w[:, None] * g * mcv[None, :]).sum()) + ic_cost       # fuel/O&M + net purchases over ties
+        ic_cost = float(
+            (w[:, None] * (ip * sc.import_price - ex * sc.export_price)).sum()
+        )
+    prod = (
+        float((w[:, None] * g * mcv[None, :]).sum()) + ic_cost
+    )  # fuel/O&M + net purchases over ties
     consumer = float((w[:, None] * lmp * inp.load).sum())
     load_mwh = float((w * inp.load.sum(axis=1)).sum())
-    return Result(status="optimal", objective=res.fun * 1e3, prod_cost=prod,
-                  unserved_mwh=float((w * shed).sum()), overload_mwh=ov,
-                  batt_annual_cost=float(Pk.sum() * spec.annual_cost_per_mw) if (K and p_fixed is None) else
-                  float(Pk.sum() * spec.annual_cost_per_mw) if K else 0.0,
-                  consumer_payment=consumer, lmp=lmp,
-                  battery_mw={int(nd): float(Pk[j]) for j, nd in enumerate(cand) if Pk[j] > 1e-3},
-                  gen_dispatch=g, batt=batt, flows=flows, solve_s=t_total, iters=it,
-                  interchange_cost=ic_cost, net_import=net_imp,
-                  active_lines=len(active), load_mwh=load_mwh, scenario=inp.scenario,
-                  periods=inp.periods, weights=inp.weights)
+    return Result(
+        status="optimal",
+        objective=res.fun * 1e3,
+        prod_cost=prod,
+        unserved_mwh=float((w * shed).sum()),
+        overload_mwh=ov,
+        batt_annual_cost=(
+            float(Pk.sum() * spec.annual_cost_per_mw)
+            if (K and p_fixed is None)
+            else float(Pk.sum() * spec.annual_cost_per_mw) if K else 0.0
+        ),
+        consumer_payment=consumer,
+        lmp=lmp,
+        battery_mw={int(nd): float(Pk[j]) for j, nd in enumerate(cand) if Pk[j] > 1e-3},
+        gen_dispatch=g,
+        batt=batt,
+        flows=flows,
+        solve_s=t_total,
+        iters=it,
+        interchange_cost=ic_cost,
+        net_import=net_imp,
+        active_lines=len(solved_active),
+        active_line_indices=solved_active,
+        load_mwh=load_mwh,
+        scenario=inp.scenario,
+        periods=inp.periods,
+        weights=inp.weights,
+    )
