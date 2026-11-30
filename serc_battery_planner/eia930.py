@@ -23,6 +23,7 @@ from dotenv import dotenv_values
 from weather_data import MONTH_SEASON
 
 ENV_FILE = Path(__file__).resolve().with_name(".env")
+BULK_DIR = ENV_FILE.parent / "data" / "eia930"
 URL = "https://api.eia.gov/v2/electricity/rto/region-data/data/"
 HOUR = pd.Timedelta(hours=1)
 WEEK_HOURS = 7 * 24
@@ -173,8 +174,74 @@ def _request_quarter(ba, index, key):
         raise EIAError(f"{exc} The smaller weekly request also failed.") from None
 
 
+def _bulk_paths(year):
+    return tuple(
+        BULK_DIR / f"EIA930_BALANCE_{year}_{half}.csv"
+        for half in ("Jan_Jun", "Jul_Dec")
+    )
+
+
+def web_options(latest_year):
+    local_years = [
+        year
+        for year in range(2019, latest_year + 1)
+        if all(path.is_file() for path in _bulk_paths(year))
+    ]
+    key = api_key()
+    api_configured = bool(key and key != "your_eia_api_key_here")
+    default_year = latest_year if api_configured or not local_years else local_years[-1]
+    return dict(
+        configured=bool(api_configured or local_years),
+        api_configured=api_configured,
+        local_years=local_years,
+        default_year=default_year,
+        latest_year=latest_year,
+    )
+
+
+def _bulk_files(year):
+    paths = _bulk_paths(year)
+    if not any(path.is_file() for path in paths):
+        return ()
+    missing = [path.name for path in paths if not path.is_file()]
+    if missing:
+        raise EIAError(
+            f"Missing {', '.join(missing)} in data/eia930. "
+            "Place both EIA-930 BALANCE CSVs for the selected year there."
+        )
+    return paths
+
+
+@lru_cache(maxsize=4)
+def _read_bulk(paths):
+    ba, end, demand = "Balancing Authority", "UTC Time at End of Hour", "Demand (MW)"
+    frames = []
+    for path in paths:
+        try:
+            frame = pd.read_csv(path, usecols=[ba, end, demand], encoding="utf-8-sig")
+            frame = frame.loc[frame[ba].isin(STATE_PROXY.values())].copy()
+            ends = pd.to_datetime(
+                frame.pop(end), format="mixed", utc=True, errors="raise"
+            )
+            if ends.isna().any() or not ends.eq(ends.dt.floor("h")).all():
+                raise ValueError("invalid timestamps")
+            frame["start"] = ends - HOUR
+            frame[demand] = pd.to_numeric(frame[demand], errors="coerce")
+        except (ValueError, KeyError, TypeError, OSError):
+            raise EIAError(
+                f"Could not read {path.name} as an EIA-930 BALANCE CSV."
+            ) from None
+        frames.append(frame)
+    frame = pd.concat(frames, ignore_index=True)
+    if frame.duplicated([ba, "start"]).any():
+        raise EIAError(
+            "The EIA-930 BALANCE files contain duplicate authority/hour rows."
+        )
+    return frame.pivot(index="start", columns=ba, values=demand)
+
+
 @lru_cache(maxsize=64)
-def _shape(ba, year, offset_h, key):
+def _shape(ba, year, offset_h, key, bulk=()):
     # Use one fixed standard-time clock for the whole case. Every modeled day
     # has 24 hours and weather/load intervals stay aligned across states.
     offset = pd.Timedelta(hours=offset_h)
@@ -182,11 +249,18 @@ def _shape(ba, year, offset_h, key):
         f"{year}-01-01", f"{year + 1}-01-01", freq="h", inclusive="left"
     )
     utc = (local - offset).tz_localize("UTC")
-    # Shorter requests reduce the size of each response and isolate outages.
-    quarter = local.quarter
-    demand = pd.concat(
-        [_request_quarter(ba, utc[quarter == q], key) for q in range(1, 5)]
-    )
+    if bulk:
+        readings = _read_bulk(bulk)
+        if ba not in readings:
+            raise EIAError(
+                f"EIA-930 BALANCE files contain no demand for {ba} in {year}."
+            )
+        demand = readings[ba].reindex(utc)
+    else:
+        quarter = local.quarter
+        demand = pd.concat(
+            [_request_quarter(ba, utc[quarter == q], key) for q in range(1, 5)]
+        )
     days = demand.to_numpy().reshape(-1, 24)
     complete = np.all(np.isfinite(days) & (days > 0), axis=1)
     seasons = np.array(
@@ -211,9 +285,11 @@ def _shape(ba, year, offset_h, key):
 
 def organic_load_shapes(case_name, states, year, offset_h, key):
     """Return season/state hourly factors and web-safe source metadata."""
-    if not key:
+    bulk = _bulk_files(year)
+    if not bulk and (not key or key == "your_eia_api_key_here"):
         raise EIAError(
-            "Set EIA_API_KEY in serc_battery_planner/.env and restart the website."
+            f"No local BALANCE files for {year}. Add the two CSVs in data/eia930 "
+            "or set EIA_API_KEY for API retrieval."
         )
     if case_name == "memphis":
         proxies = dict.fromkeys(states, "TVA")
@@ -225,7 +301,8 @@ def organic_load_shapes(case_name, states, year, offset_h, key):
             )
         proxies = {state: STATE_PROXY[state] for state in states}
     by_ba = {
-        ba: _shape(ba, year, offset_h, key) for ba in sorted(set(proxies.values()))
+        ba: _shape(ba, year, offset_h, "" if bulk else key, bulk)
+        for ba in sorted(set(proxies.values()))
     }
     return (
         {
@@ -234,6 +311,7 @@ def organic_load_shapes(case_name, states, year, offset_h, key):
         },
         dict(
             source="EIA-930",
+            delivery="BALANCE CSV" if bulk else "API",
             year=year,
             utc_offset_h=offset_h,
             state_proxies=proxies,
@@ -283,19 +361,31 @@ def main():
     args = parser.parse_args()
     if not 2019 <= args.year < date.today().year:
         parser.error("Choose a completed historical year from 2019 onward.")
-    key = api_key()
-    if not key or key == "your_eia_api_key_here":
-        parser.error("Set your actual key in serc_battery_planner/.env or EIA_API_KEY.")
-    source = "process environment" if "EIA_API_KEY" in os.environ else ".env"
-    print(f"API key loaded from {source}.")
     hours = pd.date_range(f"{args.year}-07-01 06:00", periods=24, freq="h", tz="UTC")
     try:
-        demand = _request(args.ba, hours, key)
+        bulk = _bulk_files(args.year)
+        key = "" if bulk else api_key()
+        if bulk:
+            data = _read_bulk(bulk)
+            if args.ba not in data:
+                raise EIAError(
+                    f"EIA-930 BALANCE files contain no demand for {args.ba}."
+                )
+            print("Using local EIA-930 BALANCE CSVs.")
+            demand = data[args.ba].reindex(hours)
+        else:
+            if not key or key == "your_eia_api_key_here":
+                parser.error(
+                    "Set your actual key in serc_battery_planner/.env or EIA_API_KEY."
+                )
+            source = "process environment" if "EIA_API_KEY" in os.environ else ".env"
+            print(f"API key loaded from {source}.")
+            demand = _request(args.ba, hours, key)
         if not np.all(np.isfinite(demand) & (demand > 0)):
             raise EIAError(f"{args.ba} probe returned missing or invalid demand hours.")
         print(f"{args.ba} one-day probe passed for July 1, {args.year}.")
         if args.full_year:
-            _, counts = _shape(args.ba, args.year, -6, key)
+            _, counts = _shape(args.ba, args.year, -6, key, bulk)
             print(
                 f"Complete {args.ba} days by season: "
                 + ", ".join(f"{season}={days}" for season, days in counts.items())

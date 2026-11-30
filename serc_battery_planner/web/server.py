@@ -103,7 +103,7 @@ def meta(case_name="memphis") -> dict:
         battery_types={k: dict(v) for k, v in C.BATTERY_TYPES.items()},
         growth_presets=list(PRESETS), stress=list(W.STRESS), years=list(range(2026, 2036)),
         base_load_mw=float(case["load_mw"].sum()), states=sorted(set(n.state)),
-        eia930=dict(configured=bool(EIA.api_key()), default_year=WD.last_full_year()),
+        eia930=EIA.web_options(WD.last_full_year()),
         weather=weather_meta(case, case_name, mapped),
     )
 
@@ -195,7 +195,8 @@ def run(params: dict) -> dict:
     demand_info = dict(source="Built-in")
     reference_profiles = None
     if demand_source == "eia930":
-        historical_year = params.get("eia_year", WD.last_full_year())
+        historical_year = (params["eia_year"] if "eia_year" in params else
+                           EIA.web_options(WD.last_full_year())["default_year"])
         if type(historical_year) is not int or not 2019 <= historical_year <= WD.last_full_year():
             raise EIA.EIAError(f"EIA historical year must be from 2019 to {WD.last_full_year()}.")
         offset = wx_info["utc_offset_h"] if wx_info else WD.std_offset_hours(WD.case_centre(case)[1])

@@ -75,7 +75,8 @@ rate limiting and a job queue (the server runs one solve at a time and caches id
 
 ### EIA-930 hourly demand
 
-Place a local `.env` file beside `requirements-web.txt` in `serc_battery_planner/`.
+For API retrieval, place a local `.env` file beside `requirements-web.txt` in
+`serc_battery_planner/`.
 Copy `.env.example` and replace the placeholder with the server's EIA Open Data API key:
 
 ```dotenv
@@ -86,7 +87,7 @@ The repository already ignores `.env`. Keep the key on the server. A process-lev
 `EIA_API_KEY` takes precedence over the local file. Reinstall `requirements-web.txt`
 and restart the server. In the website, check **Demand → Hourly demand shape** and
 choose **EIA-930 historical demand** and a complete historical year. The website
-selects EIA-930 when a key is configured. For a direct API call, set
+selects EIA-930 when a key or a pair of local BALANCE files is available. For a direct API call, set
 `"demand_source": "eia930", "eia_year": 2025` in the run request.
 
 The server fetches reported hourly balancing-authority demand, converts the
@@ -122,6 +123,25 @@ For TLS certificate errors, repair the interpreter's trusted certificate store.
 If a quarterly request keeps timing out or returns a truncated response, the
 server retries that quarter in weekly windows. The optimizer still uses the
 chosen time resolution after the hourly observations have been retrieved.
+
+If a weekly request also times out, open the
+[EIA Hourly Electric Grid Monitor](https://www.eia.gov/electricity/gridmonitor/),
+choose **Download Data → Six-Month Files**, and download both **Balance** CSVs for
+the historical year you selected. For 2025, place
+`EIA930_BALANCE_2025_Jan_Jun.csv` and `EIA930_BALANCE_2025_Jul_Dec.csv` in
+`serc_battery_planner/data/eia930/`. Leave the filenames and contents as downloaded.
+When both files exist for the selected year, EIA mode reads their reported hourly
+demand from disk without making an EIA API request. The local files enable EIA mode
+even without a key or `.env`. Without a key, the website defaults to the latest
+year with a local pair. Restart the website after adding or replacing files, and choose
+**EIA-930 historical demand** for that year. The results identify whether the
+run used local BALANCE files or the API.
+
+To check the local SCEG series before running the site search:
+
+```bash
+python eia930.py --ba SCEG --year 2025 --full-year
+```
 
 ## Basemap
 The map sits on standard web-map tiles drawn behind the grid, using the Web-Mercator projection so substations land on their true
