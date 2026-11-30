@@ -237,6 +237,26 @@ one more day on top, on which demand and gas / coal capability also respond to t
 counts only the days not already claimed by a more severe one, so no day is counted twice. The weight is taken out of
 the event's season, so the year still adds up to 365 days. `--weather-event-days` (the "Event weight" box) overrides it.
 
+**Severity scenarios (a third weather mode).** Instead of ticking events one by one, the bundled events can be turned
+into severity levels: `--weather severity` on the command line, "Severity scenarios from past events" on the website.
+The cold days and the hot days of the 2000-2025 record at the load centre are each split into four levels by return
+period. A day's return period is the years of record divided by the number of years whose coldest (hottest) day was at
+least as severe. Each level is represented by one real bundled day that falls inside it, and that day counts for every
+record day in the level, so levels never overlap and the year still adds up to 365 days.
+
+| Level | Return period | Cold: daily mean at load centre | Days in 26 years | Real day used | Heat: daily mean | Days | Real day used |
+|---|---|---|---|---|---|---|---|
+| 1 Moderate | 1.5 to 3 years | -2.1 to -3.9 C | 38 | 17 Jan 2024 (Gerri / Heather), -3.3 C | 29.2 to 30.0 C | 48 | none bundled |
+| 2 Severe | 3 to 10 years | -3.9 to -7.5 C | 12 | 17 Jan 2018 (South Central), -4.5 C | 30.0 to 31.9 C | 16 | none bundled |
+| 3 Very severe | 10 to 20 years | -7.5 to -8.4 C | 1 | 24 Dec 2022 (Elliott), -7.5 C | 31.9 to 32.7 C | 3 | none bundled |
+| 4 Extreme | 20 years or rarer | -8.4 C or colder | 1 | 7 Jan 2014 (Polar Vortex), -8.4 C | 32.7 C or hotter | 1 | 30 Jun 2012 heat wave, 32.7 C |
+
+The level boundaries are an assumption (`config.WEATHER["severity_levels"]`). Heat levels 1 to 3 have no bundled day
+yet, so they are not modelled and their days stay with the summer design day; add three hot days to
+`data/historic_events.csv` and rebuild the bundle to fill them. Winter Storm Uri is not used: at this load centre its
+coldest day (1.0 C) is an ordinary winter day. `--weather-max-level N` ("Plan for severity up to") stops at level N.
+With 26 years of record the top level means "the worst day in the record", not a 50- or 100-year event.
+
 **Seeing that the weather is in the model.** The results page shows a table, "Real weather used in this run, and what it
 changed": for every day, solar and wind energy against the built-in profile, peak demand and available gas and coal
 capacity against the built-in day, and the line-rating range. The "weather layer" menu above the map colours every cell.

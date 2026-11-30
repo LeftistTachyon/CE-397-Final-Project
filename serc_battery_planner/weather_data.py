@@ -56,6 +56,7 @@ EVENTS_CSV = ROOT / "data" / "historic_events.csv"
 COLS = ["temp_c", "ghi_wm2", "wind_ms"]
 MONTH_SEASON = {12: "winter", 1: "winter", 2: "winter", 6: "summer", 7: "summer", 8: "summer", 9: "summer"}
 PICKS = {"events": "Design days + the past events you select (bundled real data)",
+         "severity": "Design days + one real past day per severity level (bundled real data)",
          "design": "Design days only (typical hot, cold and mild spell)",
          "record": "Design days + the coldest and hottest day on record",
          "date": "Design days + a past event you choose"}
@@ -492,6 +493,64 @@ def _binned_events(record: pd.Series, event_list: list) -> list:
     return sorted(out, key=lambda x: order[x[0]])
 
 
+def severity_scenarios(record: pd.Series, event_list: list, max_level: int | None = None) -> dict:
+    """Past events turned into severity scenarios.
+
+    The record's cold days and hot days are each split into levels by return period (config WEATHER["severity_levels"]).
+    A day's return period is the years of record divided by the number of years whose coldest (hottest) day was at least
+    as severe. Each level is represented by ONE real past day from `event_list` whose temperature falls in the level, and
+    it counts for every record day in that level (days per year), so the levels never overlap. A level with no bundled
+    day is reported with event=None, and levels above `max_level` are left out; their days stay with the design day.
+
+    Returns dict(levels=[...], unused=[...], years). Each level: kind, level, name, rp_min, rp_max, temp_from_c,
+    temp_to_c, n_days, days_per_year, event (dict or None)."""
+    levels = list(C.WEATHER["severity_levels"])
+    years_idx = record.index.year
+    n_years = len(np.unique(years_idx))
+    span = max(len(record) / 365.25, 1.0)
+    out, used = [], set()
+    cand = []
+    for e in event_list:
+        d = pd.Timestamp(e["day"]).normalize()
+        if d not in record.index:
+            raise WeatherError(f"{d.date()} is not in the temperature record.")
+        k = e.get("kind") if e.get("kind") in ("cold", "hot") else ("cold" if record[d] < C.WEATHER["balance_temp_c"] else "hot")
+        cand.append((e, d, k, float(record[d])))
+    for kind in ("cold", "hot"):
+        sgn = 1.0 if kind == "cold" else -1.0                     # work on "severity" = sgn * temperature, smaller = worse
+        sev = sgn * record.to_numpy(float)
+        ann = np.sort((sgn * record).groupby(years_idx).min().to_numpy(float))        # each year's worst day, worst first
+        thr = []                                                  # severity threshold of each level (None = no such level)
+        for _, rp in levels:
+            k = int(np.floor(n_years / rp + 1e-9))
+            thr.append(float(ann[k - 1]) if k >= 1 else None)
+        for i, (name, rp) in enumerate(levels):
+            if thr[i] is None or (max_level is not None and i + 1 > max_level):
+                continue
+            nxt = next((t for t in thr[i + 1:] if t is not None), None)
+            nxt = nxt if (nxt is not None and nxt < thr[i]) else None
+            inside = (sev <= thr[i]) & ((sev > nxt) if nxt is not None else True)
+            n = int(inside.sum())
+            mid = float(np.median(sev[inside])) if n else thr[i]
+            fits = [(abs(sgn * m - mid), e, d, m) for e, d, k, m in cand
+                    if k == kind and sgn * m <= thr[i] and (nxt is None or sgn * m > nxt)]
+            fits.sort(key=lambda x: x[0])
+            ev = None
+            if fits:
+                _, e, d, m = fits[0]
+                used.add(str(e["id"]))
+                yrs_as_bad = int((ann <= sgn * m).sum())
+                ev = dict(id=str(e["id"]), day=str(d.date()), mean_c=round(m, 1), name=e.get("name"), source=e.get("source"),
+                          return_period_years=round(n_years / max(yrs_as_bad, 1), 1))
+            out.append(dict(kind=kind, level=i + 1, name=name, rp_min=rp,
+                            rp_max=levels[i + 1][1] if (nxt is not None and i + 1 < len(levels)) else None,
+                            temp_from_c=round(sgn * thr[i], 1), temp_to_c=None if nxt is None else round(sgn * nxt, 1),
+                            n_days=n, days_per_year=n / span, event=ev))
+    unused = [dict(id=str(e["id"]), name=e.get("name"), day=str(d.date()), kind=k, mean_c=round(m, 1)) for e, d, k, m in cand
+              if str(e["id"]) not in used]
+    return dict(levels=out, unused=unused, years=n_years)
+
+
 def named_events() -> pd.DataFrame:
     """Past events with sources (data/historic_events.csv). `modelled` = this LP can represent the mechanism."""
     if not EVENTS_CSV.exists():
@@ -549,7 +608,8 @@ def record_events(record: pd.Series, top: int = 6, gap_days: int = 5) -> dict:
 # ---------------------------------------------------------------------------
 def build_weather_profiles(src, year: int | None = None, pick: str = "design", date: str | None = None, step_h: int = 1,
                            event_days: float | None = None, line_ratings: bool = True, cell_of_node=None,
-                           meta: dict | None = None, event_list: list | None = None, spells: dict | None = None) -> tuple[dict, dict]:
+                           meta: dict | None = None, event_list: list | None = None, spells: dict | None = None,
+                           max_level: int | None = None) -> tuple[dict, dict]:
     """Turn real weather into the planner's days.
 
     src           OpenMeteoSource or FrameSource (has .cells, .ref_year, .window, .record)
@@ -571,10 +631,28 @@ def build_weather_profiles(src, year: int | None = None, pick: str = "design", d
     daily = None if spells is not None else _daily_mean(src.ref_year(year))
 
     # ---- which real days are added as events, and how much each counts
-    events = []                                              # (key, day, frequency dict)
+    events, severity = [], None                              # (key, day, frequency dict)
     if pick == "events":
         record = src.record()
         events = _binned_events(record, event_list or [])
+    elif pick == "severity":
+        record = src.record()
+        severity = severity_scenarios(record, event_list or [], max_level)
+        for lv in severity["levels"]:
+            e = lv["event"]
+            if e is None or lv["n_days"] < 1:
+                continue
+            rng = (f"{lv['temp_from_c']:g} C or {'colder' if lv['kind'] == 'cold' else 'hotter'}" if lv["temp_to_c"] is None
+                   else f"{lv['temp_from_c']:g} to {lv['temp_to_c']:g} C")
+            rp = f"{lv['rp_min']:g} years or rarer" if lv["rp_max"] is None else f"{lv['rp_min']:g} to {lv['rp_max']:g} years"
+            f = dict(kind=lv["kind"], mean_c=e["mean_c"], n_days=lv["n_days"], years=round(len(record) / 365.25, 1),
+                     days_per_year=lv["days_per_year"], name=e["name"], source=e["source"],
+                     prefix=f"{lv['name']} {'cold' if lv['kind'] == 'cold' else 'heat'} (level {lv['level']}): ",
+                     basis=(f"return period {rp}: {lv['n_days']} day(s) in {severity['years']} years of record had a daily mean "
+                            f"of {rng} at the load centre; this real day ({e['mean_c']:g} C, about once in "
+                            f"{e['return_period_years']:g} years) stands for all of them"),
+                     extra=dict(severity_level=lv["level"], severity_name=lv["name"], return_period_years=e["return_period_years"]))
+            events.append((f"{lv['kind']}_L{lv['level']}", pd.Timestamp(e["day"]), f))
     elif pick != "design":
         record = src.record()
         if pick == "record":
@@ -655,15 +733,20 @@ def build_weather_profiles(src, year: int | None = None, pick: str = "design", d
                  else f"set by hand; the record has {f['n_days']} day(s) at least this {f['kind']} in {yrs:g} years")
         if event_days is None and f.get("bin_days", f["n_days"]) != f["n_days"]:
             basis += f"; {f['bin_days']} of them counted here, the rest under a more severe selected event"
+        if f.get("basis") and event_days is None:
+            basis = f["basis"]
         custom[key], info_days[key] = day_record(
-            _season_of(d), wx, f"{nm}{d.date()} (actual day)", f["days_per_year"], True,
-            dict(date=str(d.date()), kind=f["kind"], record_mean_c=f["mean_c"], record_n_days=f["n_days"], record_years=yrs,
-                 measured_days_per_year=f["measured_days_per_year"], frequency_basis=basis, name=name, source=source))
+            _season_of(d), wx, f"{f.get('prefix', '')}{nm}{d.date()} (actual day)", f["days_per_year"], True,
+            dict(dict(date=str(d.date()), kind=f["kind"], record_mean_c=f["mean_c"], record_n_days=f["n_days"], record_years=yrs,
+                      measured_days_per_year=f["measured_days_per_year"], frequency_basis=basis, name=name, source=source),
+                 **f.get("extra", {})))
     info = dict(source=src.label, pick=pick, pick_label=PICKS[pick], step_h=step_h, line_ratings=bool(line_ratings),
                 order=list(custom), days=info_days, n_points=int(len(cells["lat"])), res=float(cells["res"]),
                 cells=dict(lat=r3(cells["lat"], 3), lon=r3(cells["lon"], 3)),
                 record=list(getattr(src, "record_years", (None, None))) if pick != "design" else None,
                 assumptions={k: v for k, v in C.WEATHER.items()})
+    if severity is not None:
+        info["severity"] = severity
     info.update(meta or {})
     return custom, info
 
@@ -798,9 +881,10 @@ def bundle_available(case_name: str) -> bool:
 
 
 def bundled_profiles(case: dict, case_name: str, events: list | None = None, step_h: int = 1, event_days: float | None = None,
-                     line_ratings: bool = True) -> tuple[dict, dict]:
+                     line_ratings: bool = True, severity: bool = False, max_level: int | None = None) -> tuple[dict, dict]:
     """Profiles from the bundled real weather: the design days plus the selected past events (ids; None = all).
-    Returns (profiles, info); use `tuple(profiles)` as Scenario.seasons. Nothing is downloaded."""
+    With severity=True the bundled events are turned into severity scenarios instead (see severity_scenarios);
+    max_level stops at that level. Returns (profiles, info); use `tuple(profiles)` as Scenario.seasons. No download."""
     src = BundleSource(case_name, case)
     have = src.events()
     ids = [e["id"] for e in have] if events is None else [str(x) for x in events]
@@ -811,6 +895,7 @@ def bundled_profiles(case: dict, case_name: str, events: list | None = None, ste
     m = src.meta
     meta = dict(cover=m["res"], lat=m["ref"][0], lon=m["ref"][1], year=m["design_year"], utc_offset_h=src.offset_h,
                 bundled=True, fetched=m.get("fetched"), dataset=m.get("dataset"))
-    custom, info = build_weather_profiles(src, m["design_year"], "events", None, step_h, event_days, line_ratings,
-                                          src.cells["cell"], meta, event_list=chosen, spells=src.spells())
+    custom, info = build_weather_profiles(src, m["design_year"], "severity" if severity else "events", None, step_h,
+                                          None if severity else event_days, line_ratings, src.cells["cell"], meta,
+                                          event_list=chosen, spells=src.spells(), max_level=max_level)
     return W.build_profiles("Normal weather", custom), info

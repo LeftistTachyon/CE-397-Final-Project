@@ -116,6 +116,9 @@ BATTERY_TYPES = {
 WEATHER = dict(
     design_spell_days=5,          # design day = mean day of the hottest / coldest 5-day spell of the weather year
     record_start_year=2000,       # event frequencies are measured on the record from this year to last year
+    # severity scenarios: (name, shortest return period in years). A day's return period = years of record divided by
+    # the number of years whose coldest (or hottest) day was at least as severe. The last level has no upper limit.
+    severity_levels=(("Moderate", 1.5), ("Severe", 3.0), ("Very severe", 10.0), ("Extreme", 20.0)),
     # demand response to air temperature (organic load only; large loads stay flat)
     balance_temp_c=18.0,          # no heating or cooling at this temperature (about 65 F)
     cooling_per_c=0.025,          # +2.5% demand per deg C above the balance temperature

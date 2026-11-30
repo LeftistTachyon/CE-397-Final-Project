@@ -23,6 +23,7 @@ button:disabled{opacity:.6;cursor:wait}
 button.mini{margin:0;width:auto;padding:7px 10px;font-weight:500;white-space:nowrap}button.mini.wide{width:100%;margin-top:6px;background:var(--bg);color:var(--ink);border:1px solid var(--line)}button.mini.on{background:var(--wx);color:#fff;border-color:var(--wx)}
 label.chk{display:flex;gap:6px;align-items:center;margin-top:10px}
 #wxevlist label{display:flex;gap:7px;align-items:flex-start;margin:7px 0 0;font-weight:400;color:var(--ink)}#wxevlist input{margin-top:3px}#wxevlist small{display:block;color:var(--mute)}
+.sev{margin:6px 0 0;font-size:13px}.sev small{display:block;color:var(--mute)}
 td.up{color:var(--crit)}td.dn{color:var(--accent)}
 svg#map.pick{cursor:crosshair}.spark{vertical-align:middle}
 #status{margin-top:8px;font-size:12px;color:var(--mute);min-height:18px}
@@ -74,13 +75,19 @@ th:first-child,td:first-child{text-align:left}th:nth-child(2),td:nth-child(2),th
     <label>Maximum per site (MW)</label><input type="number" id="cap" value="300" min="10" max="2000" step="50">
     <h3>Weather &amp; fuel</h3>
     <label>Weather data</label>
-    <select id="wxmode"><option value="stylised">Built-in stylised days</option><option value="events">Real past weather events</option></select>
+    <select id="wxmode"><option value="stylised">Built-in stylised days</option><option value="events">Real past weather events</option><option value="severity">Severity scenarios from past events</option></select>
     <div id="wxStyl"><label>Weather scenario</label><select id="stress"></select></div>
     <div id="wxReal" hidden>
       <div class="note" id="wxsrc" style="margin-top:6px"></div>
+      <div id="wxEvWrap">
       <label>Past events to include <small>(each adds one real day)</small></label>
       <div id="wxevlist"></div>
       <label>Event weight <small>(days per year; blank = measured from the record)</small></label><input type="number" id="wxev" placeholder="measured from the record" min="0.01" max="30" step="0.1">
+      </div>
+      <div id="wxSevWrap" hidden>
+      <label>Plan for severity up to</label><select id="wxlevel"></select>
+      <div id="wxsevlist"></div>
+      </div>
       <label class="chk"><input type="checkbox" id="wxlines" checked> Adjust line ratings for air temperature</label>
       <div class="note" id="wxskip"></div>
     </div>
@@ -193,15 +200,28 @@ function initPanZoom() {
   const mid = () => ({x: VB.x + VB.w / 2, y: VB.y + VB.h / 2});
   $("zin").onclick = () => { const m = mid(); zoomAt(0.7, m.x, m.y); }; $("zout").onclick = () => { const m = mid(); zoomAt(1.4, m.x, m.y); }; $("zreset").onclick = resetView;
 }
-const wxReal = () => $("wxmode").value === "events";
+const wxSev = () => $("wxmode").value === "severity";
+const wxReal = () => $("wxmode").value === "events" || wxSev();
 const freqText = d => d >= 1 ? `${d.toFixed(1)} days a year` : `about once in ${Math.round(1 / d)} years`;
 function wxUI() {
   const real = wxReal();
   $("wxReal").hidden = !real; $("wxStyl").hidden = real;
+  $("wxEvWrap").hidden = wxSev(); $("wxSevWrap").hidden = !wxSev();
+}
+function wxSevFill(v) {               // severity levels built from the bundled record and events
+  const names = [...new Set(v.levels.map(l => l.level))].sort().map(n => [n, v.levels.find(l => l.level === n).name]);
+  $("wxlevel").innerHTML = names.map(([n, nm]) => `<option value="${n}"${n === names.length ? " selected" : ""}>Level ${n}: ${esc(nm.toLowerCase())}${n === names.length ? " (all levels)" : ""}</option>`).join("");
+  const rp = l => l.rp_max == null ? `once in ${l.rp_min}+ years` : `once in ${l.rp_min} to ${l.rp_max} years`;
+  const band = l => l.temp_to_c == null ? `${l.temp_from_c} °C or ${l.kind === "cold" ? "colder" : "hotter"}` : `${l.temp_from_c} to ${l.temp_to_c} °C`;
+  $("wxsevlist").innerHTML = ["cold", "hot"].map(k => `<div class="note" style="margin:8px 0 2px"><b>${k === "cold" ? "Cold" : "Heat"}</b></div>` + v.levels.filter(l => l.kind === k).map(l =>
+    `<div class="sev"><span>${l.level}. ${esc(l.name)} · ${rp(l)}<small>daily mean ${band(l)} at the load centre · ${l.n_days} day${l.n_days === 1 ? "" : "s"} in ${v.years} years (${freqText(l.days_per_year)})<br>${l.event ? `real day used: ${esc(l.event.name)}, ${l.event.day} (${l.event.mean_c} °C)${l.event.source ? ` · <a href="${esc(l.event.source)}" target="_blank" rel="noopener">source</a>` : ""}` : "no stored day at this level yet: not modelled, these days stay with the design day"}</small></span></div>`).join("")).join("")
+    + (v.unused.length ? `<div class="note">Not used: ${v.unused.map(u => `${esc(u.name)} (${u.mean_c} °C at the load centre, milder than level 1 here)`).join(", ")}.</div>` : "");
 }
 function wxFill(w) {                  // the bundled past events for this case (from /api/meta; nothing is downloaded)
-  const opt = $("wxmode").querySelector('option[value="events"]');
+  const opt = $("wxmode").querySelector('option[value="events"]'), opt2 = $("wxmode").querySelector('option[value="severity"]');
   opt.disabled = !w.available; opt.textContent = w.available ? "Real past weather events" : "Real past weather events (SERC backbone case only)";
+  opt2.disabled = !w.available; opt2.textContent = w.available ? "Severity scenarios from past events" : "Severity scenarios (SERC backbone case only)";
+  if (w.available) wxSevFill(w.severity);
   if (!w.available) { $("wxmode").value = "stylised"; $("wxevlist").innerHTML = ""; return; }
   $("wxsrc").textContent = `Real hourly weather stored with the program (no download): ${w.points} weather cells about ${w.km} km apart. Design days come from ${w.design_year}; the past events below are extra days. ${w.source}.`;
   $("wxevlist").innerHTML = w.events.map(e => `<label><input type="checkbox" class="wxevent" value="${esc(e.id)}"${e.default ? " checked" : ""}><span>${esc(e.name)} · ${e.day}<small>daily mean ${e.mean_c} °C at the load centre · ${e.n_days} day${e.n_days === 1 ? "" : "s"} this ${e.kind === "cold" ? "cold" : "hot"} in ${Math.round(e.years)} years (${freqText(e.days_per_year)})${e.source ? ` · <a href="${esc(e.source)}" target="_blank" rel="noopener">source</a>` : ""}</small></span></label>`).join("");
@@ -325,7 +345,7 @@ function renderResults() {
       h += `<tr><td>${esc(d.label)}${d.is_event ? `<div class="note" style="margin:0">${esc(d.frequency_basis)}${d.source ? ` · <a href="${esc(d.source)}" target="_blank" rel="noopener">source</a>` : ""}</div>` : ""}</td><td>${d.days_per_year >= 10 ? fmt(d.days_per_year, d.days_per_year % 1 ? 1 : 0) : fmt(d.days_per_year, 2)}</td><td>${d.temp_min_c.toFixed(0)} to ${d.temp_max_c.toFixed(0)}</td><td>${spark(d.temp_c)}</td>
         <td${cls(d.solar_vs_builtin)}>${d.solar_vs_builtin == null ? "–" : pc(d.solar_vs_builtin)}</td><td${cls(d.wind_vs_builtin)}>${d.wind_vs_builtin == null ? "–" : pc(d.wind_vs_builtin)}</td>
         <td${cls(d.peak_demand_gw / d.builtin_peak_demand_gw)}>${d.peak_demand_gw.toFixed(1)} (${d.builtin_peak_demand_gw.toFixed(1)})</td><td${cls(d.thermal_gw / d.builtin_thermal_gw)}>${d.thermal_gw.toFixed(1)} (${d.builtin_thermal_gw.toFixed(1)})</td><td>${w.line_ratings ? pc(d.line_rating_min) + " to " + pc(d.line_rating_max) : "fixed"}</td></tr>`; }
-    h += `</table></div><div class="note">"Built-in" is the same day in the stylised profiles the program uses without real weather; event days are compared with the built-in day of their season. Every cell uses the same real dates. Solar, wind and line ratings come straight from the hourly weather at each cell. Demand and gas / coal capability change only on event days. An event day counts for as many days a year as the ${w.record ? w.record[0] + "–" + w.record[1] + " " : ""}record at the load centre (${w.lat}, ${w.lon}) saw days at least that severe. Weather only moves the battery answer when the grid is short of power or congested. Use the “weather layer” menu above the map to see each cell. Response slopes are assumptions in config.py (WEATHER).</div></div>`;
+    h += `</table></div><div class="note">"Built-in" is the same day in the stylised profiles the program uses without real weather; event days are compared with the built-in day of their season. Every cell uses the same real dates. Solar, wind and line ratings come straight from the hourly weather at each cell. Demand and gas / coal capability change only on event days. ${w.severity ? `Each severity level is one real past day that stands for every day of that level in the ${w.record[0]}–${w.record[1]} record at the load centre (${w.lat}, ${w.lon}); levels are set by return period (config.py, severity_levels).` : `An event day counts for as many days a year as the ${w.record ? w.record[0] + "–" + w.record[1] + " " : ""}record at the load centre (${w.lat}, ${w.lon}) saw days at least that severe.`} Weather only moves the battery answer when the grid is short of power or congested. Use the “weather layer” menu above the map to see each cell. Response slopes are assumptions in config.py (WEATHER).</div></div>`;
   }
   const yrs = r.demand_by_state, st = [...new Set(yrs.map(d => d.state))];
   const val = (y, s) => (yrs.find(d => d.year === y && d.state === s) || {}).peak_mw || 0;
@@ -349,7 +369,8 @@ async function run() {
   const body = {case: $("case").value, year: +$("year").value, growth: $("growth").value, battery_type: $("btype").value, total_mw: +$("total").value, site_cap_mw: +$("cap").value,
     stress: $("stress").value, gas_price: +$("gas").value, congestion_value: +$("cong").value, voll: +$("voll").value, coal_retire_mult: +$("coal").value, tx_growth_pct: +$("tx").value, step_h: +$("step").value};
   if ($("llm").dataset.touched) body.large_load_mult = +$("llm").value;
-  if (wxReal()) Object.assign(body, {weather_mode: "events", stress: "Normal weather", wx_events: [...document.querySelectorAll(".wxevent:checked")].map(x => x.value),
+  if (wxSev()) Object.assign(body, {weather_mode: "severity", stress: "Normal weather", wx_max_level: +$("wxlevel").value, wx_line_ratings: $("wxlines").checked});
+  else if (wxReal()) Object.assign(body, {weather_mode: "events", stress: "Normal weather", wx_events: [...document.querySelectorAll(".wxevent:checked")].map(x => x.value),
     wx_event_days: $("wxev").value === "" ? null : +$("wxev").value, wx_line_ratings: $("wxlines").checked});
   try {
     const resp = await fetch("/api/run", {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});

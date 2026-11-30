@@ -122,14 +122,21 @@ def weather_meta(case: dict, case_name: str, mapped: bool) -> dict:
     skipped = [dict(name=r.name, start=str(r.start.date()), end=str(r.end.date()), source=str(r.source), note=str(r.note))
                for r in named[~named.modelled].itertuples()]
     events = [dict(e, default=e["id"] in DEFAULT_EVENTS) for e in src.events()]
-    return dict(available=True, events=events, not_modelled=skipped, design=design, design_year=m["design_year"],
+    sev = WD.severity_scenarios(src.record(), src.events())
+    return dict(available=True, events=events, severity=sev, not_modelled=skipped, design=design, design_year=m["design_year"],
                 points=int(len(src.cells["lat"])), res=float(m["res"]), km=int(round(m["res"] * 111)), ref=m["ref"],
                 record=list(src.record_years), source=m["source"], dataset=m.get("dataset"), fetched=m.get("fetched"))
 
 
 def weather_profiles(params: dict, case: dict, case_name: str, step_h: int):
     """(profiles, info) from the bundled real past weather if the request asks for it, else (None, None)."""
-    if params.get("weather_mode") != "events":
+    mode = params.get("weather_mode")
+    if mode == "severity":
+        lv = params.get("wx_max_level")
+        return WD.bundled_profiles(case, case_name, step_h=step_h, severity=True,
+                                   max_level=None if lv in (None, "") else int(clamp(lv, 1, 9, 9)),
+                                   line_ratings=bool(params.get("wx_line_ratings", True)))
+    if mode != "events":
         return None, None
     ev = params.get("wx_event_days")
     ids = params.get("wx_events")

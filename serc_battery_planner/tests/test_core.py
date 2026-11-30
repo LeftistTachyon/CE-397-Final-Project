@@ -433,6 +433,33 @@ def test_bundled_events_change_the_model_inputs():
     assert info["days"]["elliott2022"]["temp_min_c"] < -15 and info["days"]["heat2012"]["temp_max_c"] > 38
 
 
+def test_severity_levels_use_real_days_and_never_overlap():
+    """Severity scenarios on the SERC record: each level is one real bundled day, weighted by the record days in its
+    return-period band; bands do not overlap; a level with no bundled day is left to the design day."""
+    import weather_data as WD
+    case = _case("serc")
+    src = WD.BundleSource("serc", case)
+    sev = WD.severity_scenarios(src.record(), src.events())
+    cold = [l for l in sev["levels"] if l["kind"] == "cold"]
+    assert [l["event"]["id"] for l in cold] == ["gerri_heather2024", "sc2018", "elliott2022", "pv2014"]
+    for l in cold:                                                 # each real day lies inside its own level
+        lo = l["rp_min"]; hi = l["rp_max"] or 1e9
+        assert lo <= l["event"]["return_period_years"] < hi
+    rec = src.record()
+    assert sum(l["n_days"] for l in cold) == int((rec <= cold[0]["temp_from_c"]).sum())      # bands tile the cold tail exactly
+    hot = {l["level"]: l for l in sev["levels"] if l["kind"] == "hot"}
+    assert hot[4]["event"]["id"] == "heat2012" and hot[1]["event"] is None
+    assert [u["id"] for u in sev["unused"]] == ["uri2021"]         # an ordinary winter day at this location
+    prof, info = WD.bundled_profiles(case, "serc", severity=True, step_h=3)
+    assert set(prof) == {"summer", "winter", "shoulder", "cold_L1", "cold_L2", "cold_L3", "cold_L4", "hot_L4"}
+    assert abs(sum(prof[k]["days"] for k in prof) - 365) < 1e-9
+    assert prof["cold_L1"]["days"] > prof["cold_L2"]["days"] > prof["cold_L3"]["days"]
+    assert info["days"]["cold_L3"]["date"] == "2022-12-24" and info["days"]["cold_L3"]["severity_level"] == 3
+    capped, _ = WD.bundled_profiles(case, "serc", severity=True, max_level=2)
+    assert set(capped) == {"summer", "winter", "shoulder", "cold_L1", "cold_L2"}
+    assert abs(capped["cold_L2"]["days"] - prof["cold_L2"]["days"]) < 1e-12                  # a cap never re-weights a level
+
+
 if __name__ == "__main__":
     for k, v in list(globals().items()):
         if k.startswith("test_"):

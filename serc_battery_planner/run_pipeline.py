@@ -100,11 +100,14 @@ def main():
     ap.add_argument("--no-interchange", action="store_true", help="old behaviour: fixed boundary flows")
     ap.add_argument("--step-h", type=int, default=1, help="time resolution in hours (1=hourly, 3=fast)")
     ap.add_argument("--stress", default="Normal weather", choices=list(__import__("weather").STRESS))
-    ap.add_argument("--weather", default="stylised", choices=["stylised", "events", "real"],
+    ap.add_argument("--weather", default="stylised", choices=["stylised", "events", "severity", "real"],
                     help="events = real past weather events bundled with the project (no download); "
+                         "severity = those events turned into severity levels by return period (no download); "
                          "real = download other days from the weather archive (advanced, needs internet)")
     ap.add_argument("--weather-events", default="elliott2022,heat2012",
                     help="with --weather events: comma-separated event ids from data/historic_events.csv, or 'all'")
+    ap.add_argument("--weather-max-level", type=int, default=None,
+                    help="with --weather severity: stop at this severity level (1 = moderate ... 4 = extreme; default: all)")
     ap.add_argument("--weather-cover", default="0.25", choices=["0.25", "0.5", "1", "single"],
                     help="weather grid in degrees (0.25 = about 25 km, county scale) or one location for the whole case")
     ap.add_argument("--weather-lat", type=float, help="with --weather-cover single: the location (default: the case's load centre)")
@@ -138,7 +141,10 @@ def main():
         import json
         import weather_data as WD
         WD.set_progress(lambda m: m and print("  " + m))
-        if a.weather == "events" and not a.weather_csv:
+        if a.weather == "severity" and not a.weather_csv:
+            profiles, wx = WD.bundled_profiles(case, a.case, step_h=a.step_h, line_ratings=not a.fixed_line_ratings,
+                                               severity=True, max_level=a.weather_max_level)
+        elif a.weather == "events" and not a.weather_csv:
             ids = None if a.weather_events.strip().lower() == "all" else [x.strip() for x in a.weather_events.split(",") if x.strip()]
             profiles, wx = WD.bundled_profiles(case, a.case, events=ids, step_h=a.step_h, event_days=a.weather_event_days,
                                                line_ratings=not a.fixed_line_ratings)
