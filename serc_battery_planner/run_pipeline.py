@@ -107,7 +107,8 @@ def figures(res: S.StudyResult, case: dict, out: Path):
         ax[1].set_xticks([])
         ax[1].set_yticks([])
     ax[1].set_title(
-        f"Where the batteries go — top sites (MW, {res.spec.duration_h:.0f}h)"
+        "Where the batteries go — top sites (MW, "
+        + ("mixed technologies" if res.techs else f"{res.spec.duration_h:.0f} h") + ")"
     )
     # (c) congestion before/after, with the cost story in the annotation
     sm = res.summary
@@ -158,7 +159,8 @@ def main():
     ap.add_argument(
         "--battery-type",
         default="Li-ion LFP 4h",
-        choices=list(C.BATTERY_TYPES) + ["all"],
+        choices=list(C.BATTERY_TYPES) + list(C.BATTERY_PALETTES) + ["optimal", "all"],
+        help="a technology, an 'Optimal: ...' choice (the model picks the technology at each site), 'optimal' (= all options), or 'all' (run every option)",
     )
     ap.add_argument(
         "--tie-use-frac",
@@ -346,9 +348,11 @@ def main():
         tab.to_csv(Path(a.out) / "battery_type_comparison.csv", index=False)
         print(tab.round(1).to_string(index=False))
         return
-    spec = O.BatterySpec.from_type(a.battery_type)
+    spec, techs = S.resolve_battery(C.OPTIMAL_ALL if a.battery_type == "optimal" else a.battery_type)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
+    if a.sequential and techs:
+        ap.error("--sequential works with a single technology; pick one from the list instead of an Optimal choice")
     if a.sequential:
         log = S.sequential_siting(
             case,
@@ -371,6 +375,7 @@ def main():
         total_mw=a.total_mw,
         site_cap_mw=a.site_cap_mw,
         profiles=profiles,
+        techs=techs,
     )
     export(res, case, out)
     figures(res, case, out)

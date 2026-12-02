@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Grid battery siting planner</title>
+<title>Grid Battery Optimizer for SERC Region</title>
 <style>
 :root{--wx:#0a8f86;--bg:#f6f7f9;--panel:#fff;--ink:#1c2430;--mute:#667085;--line:#d6dbe3;--accent:#1a6fd4;--ok:#2f9e6b;--warn:#e0a21a;--hot:#e0642a;--crit:#c62828;--grid:#b7c0cc;--sub:#8b95a5;--dc:#7b3fb8}
 @media (prefers-color-scheme:dark){:root{--bg:#10151c;--panel:#18202a;--ink:#e6ebf2;--mute:#97a3b4;--line:#2b3644;--accent:#5aa2ff;--ok:#43c08a;--warn:#f0b83a;--hot:#f07a40;--crit:#ff6b6b;--grid:#4a586b;--sub:#76849a;--dc:#b985f0;--wx:#3fd0c4}}
@@ -47,21 +47,26 @@ svg#map{width:100%;height:82vh;min-height:620px;display:block;border-radius:8px;
 .kpi strong{font-size:20px;font-variant-numeric:tabular-nums}.kpi em{display:block;font-style:normal;font-size:12px;color:var(--mute)}
 table{border-collapse:collapse;width:100%;font-size:13px}th,td{padding:6px 8px;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap}
 th:first-child,td:first-child{text-align:left}th:nth-child(2),td:nth-child(2),th:nth-child(3),td:nth-child(3){text-align:right}
-.tablewrap{overflow-x:auto}table.sites th:nth-child(-n+3),table.sites td:nth-child(-n+3){text-align:left}
+.tablewrap{overflow-x:auto}table.sites th:nth-child(-n+4),table.sites td:nth-child(-n+4){text-align:left}
+.mixbar{display:flex;height:26px;border-radius:6px;overflow:hidden;margin:8px 0;border:1px solid var(--line)}.mixbar span{display:flex;align-items:center;justify-content:center;color:#fff;font-size:11px;font-weight:700;border-right:1px solid rgba(255,255,255,.55);white-space:nowrap;overflow:hidden}.sw{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
 .banner{padding:10px 12px;border-radius:8px;background:color-mix(in srgb,var(--warn) 18%,var(--panel));border:1px solid var(--warn);margin:10px 0;font-size:13px}
 .note{color:var(--mute);font-size:12px;margin-top:8px}
 </style>
 </head>
 <body>
 <header>
-  <h1>Grid battery siting planner</h1>
-  <p>DC optimal power flow with storage on the Memphis-area transmission case. Set your assumptions, press Run, and see where batteries pay off.</p>
+  <h1>Grid Battery Optimizer for SERC Region</h1>
+  <p>By: Ajay, Jed, Ritvick</p>
 </header>
 <main>
   <form class="card" id="form" onsubmit="return false">
     <h3>Grid</h3>
     <label>Case</label><select id="case"></select>
     <div class="note" id="casenote"></div>
+    <div id="detailBox" hidden>
+      <label>Network detail <span style="font-weight:400;color:var(--mute)">(what the model optimises)</span></label><select id="detail"></select>
+      <div class="note" id="detailnote"></div>
+    </div>
     <h3>Demand</h3>
     <label>Study year <small>(demand grows from 2026)</small></label>
     <div class="row"><input type="range" id="year" min="2026" max="2035" value="2035"><output id="yearO">2035</output></div>
@@ -122,16 +127,16 @@ th:first-child,td:first-child{text-align:left}th:nth-child(2),td:nth-child(2),th
         <label><input type="checkbox" id="showSub" checked> substations</label>
         <label>basemap <select id="basemap" style="width:auto;padding:3px 6px"><option value="auto">Auto (light/dark)</option><option value="light">Light</option><option value="dark">Dark</option><option value="osm" selected>Street (OpenStreetMap)</option><option value="none">None</option></select></label>
         <label><input type="checkbox" id="showDC" checked> new large loads</label>
-        <label><input type="checkbox" id="show69"> 69 kV lines</label>
+        <label>lines down to <select id="minkv" style="width:auto;padding:3px 6px"><option value="345">345 kV</option><option value="230">230 kV</option><option value="138">138 kV</option><option value="69">69 kV</option></select></label>
         <label id="wxLayerWrap" hidden>weather layer <select id="wxlayer" style="width:auto;padding:3px 6px"></select></label>
       </div>
       <div id="mapwrap"><div class="zoom"><button id="zin" title="Zoom in">+</button><button id="zout" title="Zoom out">−</button><button id="zreset" title="Reset view" style="font-size:13px">⟲</button></div><svg id="map" viewBox="0 0 1000 800" role="img" aria-label="Transmission map with battery sites"><g id="tiles"></g><g id="overlay"></g></svg><div id="attr"></div><div id="tip"></div></div>
       <div class="legend">
         <span><i style="background:var(--grid)"></i>under 60% loaded</span><span><i style="background:var(--warn)"></i>60–90%</span>
         <span><i style="background:var(--hot)"></i>90–100%</span><span><i style="background:var(--crit)"></i>over limit</span>
-        <span><b style="background:var(--accent)"></b>battery (size = MW)</span><span><b style="background:var(--dc);border-radius:2px"></b>new large load</span><span id="wxLayerLegend" hidden><i style="width:70px;height:8px;background:linear-gradient(90deg,#2166ac,#92c5de,#e0e0e0,#f4a582,#b2182b)"></i><span id="wxLayerText">weather cell: mean air temperature</span></span>
+        <span id="techLegend"><b style="background:var(--accent)"></b>battery (size = MW)</span><span><b style="background:var(--dc);border-radius:2px"></b>new large load</span><span id="wxLayerLegend" hidden><i style="width:70px;height:8px;background:linear-gradient(90deg,#2166ac,#92c5de,#e0e0e0,#f4a582,#b2182b)"></i><span id="wxLayerText">weather cell: mean air temperature</span></span>
       </div>
-      <div class="note">Line colour = peak loading over the simulated days. Positions come from the substation coordinates in the PowerWorld case. The basemap needs an internet connection; choose “None” to work offline.</div>
+      <div class="note">Line colour = peak loading over the simulated days. Positions come from the substation coordinates in the PowerWorld case. The basemap needs an internet connection; choose “None” to work offline.<span id="maphint"></span></div>
     </div>
     <div id="results"></div>
   </section>
@@ -139,6 +144,24 @@ th:first-child,td:first-child{text-align:left}th:nth-child(2),td:nth-child(2),th
 
 <script>
 const $ = id => document.getElementById(id);
+const FAM_COLOR = {"Lithium-ion (LFP)": "#2b7bd9", "Lithium-ion (NMC)": "#5fa8e8", "Sodium-ion": "#1b998b", "Vanadium flow": "#8e5bd0",
+  "Iron flow": "#d9822b", "Zinc flow": "#d05a8e", "Lead-carbon": "#7a8794", "Mixed": "#2b7bd9"};
+const famColor = f => FAM_COLOR[f] || "#7a8794";
+function buildBatterySelect(meta) {                      // Optimal choices first, then one group per chemistry, shortest duration first
+  const sel = $("btype"); sel.innerHTML = "";
+  const pal = Object.keys(meta.battery_palettes || {});
+  if (pal.length) { const g = document.createElement("optgroup"); g.label = "Optimal: let the model choose"; for (const n of pal) g.appendChild(new Option(n.replace(/^Optimal: /, "Optimal · "), n)); sel.appendChild(g); }
+  const fams = {}; for (const [n, p] of Object.entries(meta.battery_types)) (fams[p.family] = fams[p.family] || []).push(n);
+  for (const [f, names] of Object.entries(fams)) {
+    const g = document.createElement("optgroup"); g.label = f;
+    for (const n of names.sort((a, b) => meta.battery_types[a].duration_h - meta.battery_types[b].duration_h)) g.appendChild(new Option(n, n)); sel.appendChild(g);
+  }
+  sel.value = "Li-ion LFP 4h";
+}
+function techLegend() {                                  // colour key for the battery markers, for the technologies in the current result
+  const el_ = $("techLegend"), fams = RES ? [...new Set(RES.sites.map(s => s.family))] : [];
+  el_.innerHTML = fams.length ? fams.map(f => `<span style="margin-right:10px"><b style="background:${famColor(f)}"></b>${esc(f)}</span>`).join("") + "(size = MW)" : '<b style="background:var(--accent)"></b>battery (size = MW)';
+}
 let META = null, RES = null, view = "before";
 const NS = "http://www.w3.org/2000/svg";
 const el = (n, a = {}, parent) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); if (parent) parent.appendChild(e); return e; };
@@ -284,7 +307,10 @@ function drawMap() {
   drawWeatherCells(svg);
   const g = el("g", {}, svg);
   // order: low kV first, then hot lines on top
-  const order = L.a.map((_, i) => i).filter(i => $("show69").checked || Math.max(N[L.a[i]].kv, N[L.b[i]].kv) >= 138);
+  const minKv = +$("minkv").value;
+  const order = L.a.map((_, i) => i).filter(i => Math.min(N[L.a[i]].kv, N[L.b[i]].kv) >= minKv);   // both ends at least this voltage (transformer links to lower voltages appear at the lower setting)
+  const tips = order.length <= 6000;                      // per-line tooltips cost too much beyond this
+  $("maphint").textContent = tips ? "" : ` ${order.length.toLocaleString()} lines drawn: tooltips are off above 6,000 lines; raise the voltage filter to get them back.`;
   const pct = i => load ? load[i] : 0;
   order.sort((i, j) => (pct(i) - pct(j)) || (N[L.a[i]].kv - N[L.a[j]].kv));
   for (const i of order) {
@@ -292,12 +318,12 @@ function drawMap() {
     if (xy[L.a[i]][0] === xy[L.b[i]][0] && xy[L.a[i]][1] === xy[L.b[i]][1]) continue;
     const ln = el("line", {x1: xy[L.a[i]][0], y1: xy[L.a[i]][1], x2: xy[L.b[i]][0], y2: xy[L.b[i]][1],
       stroke: colour(p), "stroke-width": (kv >= 345 ? 2.4 : kv >= 138 ? 1.3 : .7) + (p > 100.5 ? 1 : 0), "stroke-opacity": p >= 60 ? .95 : .7, "stroke-linecap": "round", "vector-effect": "non-scaling-stroke"}, g);
-    ln.addEventListener("mousemove", e => showTip(e, `<b>${esc(a.name)} – ${esc(b.name)}</b><br>${kv} kV · limit ${fmt(L.limit[i])} MW` +
+    if (tips) ln.addEventListener("mousemove", e => showTip(e, `<b>${esc(a.name)} – ${esc(b.name)}</b><br>${kv} kV · limit ${fmt(L.limit[i])} MW` +
       (load ? `<br>peak loading ${load[i]}%` + (over[i] > 0.01 ? `<br>overload ${fmt(over[i], 1)} GWh/yr` : "") : "")));
-    ln.addEventListener("mouseleave", hideTip);
+    if (tips) ln.addEventListener("mouseleave", hideTip);
   }
   if ($("showSub").checked) {
-    for (const n of N) if (n.load > 20 && n.kv < 300) {
+    for (const n of N) if (n.load > 20 && n.kv < 300 && n.kv >= minKv) {
       const [x, y] = xy[n.i]; const c = el("circle", {cx: x, cy: y, r: 1.6 + Math.min(3, Math.sqrt(n.load) / 12), fill: "var(--sub)", opacity: .55}, svg);
       c.addEventListener("mousemove", e => showTip(e, `<b>${esc(n.name)}</b> (${esc(n.state)})<br>${n.kv} kV · load ${fmt(n.load)} MW`)); c.addEventListener("mouseleave", hideTip);
     }
@@ -310,16 +336,16 @@ function drawMap() {
     }
     if (view === "after") for (const s of RES.sites) {
       const [x, y] = proj(s.lat, s.lon), r0 = 6 + Math.sqrt(s.power_MW) * 0.9;
-      const c = el("circle", {cx: x, cy: y, r: r0, fill: "var(--accent)", "fill-opacity": .85, stroke: "var(--panel)", "stroke-width": 2}, svg);
+      const c = el("circle", {cx: x, cy: y, r: r0, fill: famColor(s.family), "fill-opacity": .88, stroke: "var(--panel)", "stroke-width": 2}, svg);
       el("text", {x, y: y + 4, "text-anchor": "middle", "font-size": 11, "font-weight": 700, fill: "#fff", "pointer-events": "none"}, svg).textContent = s.rank;
-      c.addEventListener("mousemove", e => showTip(e, `<b>#${s.rank} ${esc(s.name)}</b> (${esc(s.state)})<br>${fmt(s.power_MW)} MW / ${fmt(s.energy_MWh)} MWh · ${s.kv} kV<br>bus ${s.bus}<br>charges at $${s.avg_lmp_charge}/MWh, discharges at $${s.avg_lmp_discharge}/MWh`));
+      c.addEventListener("mousemove", e => showTip(e, `<b>#${s.rank} ${esc(s.name)}</b> (${esc(s.state)})<br><b>${esc(s.tech)}</b><br>${fmt(s.power_MW)} MW / ${fmt(s.energy_MWh)} MWh · ${s.kv} kV<br>bus ${s.bus}<br>charges at $${s.avg_lmp_charge}/MWh, discharges at $${s.avg_lmp_discharge}/MWh`));
       c.addEventListener("mouseleave", hideTip);
     }
   }
 }
 
 function renderResults() {
-  const r = RES, box = $("results"); if (!r) { box.innerHTML = ""; return; }
+  const r = RES, box = $("results"); if (!r) { box.innerHTML = ""; techLegend(); return; }
   const b = r.summary[0], a = r.summary[1], e = r.economics, tot = r.sites.reduce((s, x) => s + x.power_MW, 0), mwh = r.sites.reduce((s, x) => s + x.energy_MWh, 0);
   let h = "";
   if (r.demand && r.demand.source === "EIA-930") {
@@ -343,8 +369,15 @@ function renderResults() {
       <tr><td>Battery cost (annualised capex + O&amp;M)</td><td></td><td></td><td>−${fmt(e.battery_cost_M, 1)}</td></tr>
       <tr><td><b>Net benefit</b></td><td></td><td></td><td><b>${fmt(e.net_benefit_M, 1)}</b></td></tr></table></div>
       <div class="note">The two valuation inputs (value of relieving overload and value of lost load) are assumptions, and they drive this result. Prices at the battery nodes can reach the lost-load value in hours of shortage.</div></div>`;
-    h += `<div class="card"><b>Where to build (ranked by size)</b><div class="tablewrap"><table class="sites"><tr><th>#</th><th>Substation</th><th>State</th><th>kV</th><th>MW</th><th>MWh</th><th>Capex $M</th><th>Cycles/yr</th><th>Charge $/MWh</th><th>Discharge $/MWh</th></tr>`;
-    for (const s of r.sites) h += `<tr><td>${s.rank}</td><td>${esc(s.name)}</td><td>${esc(s.state)}</td><td>${s.kv}</td><td>${fmt(s.power_MW)}</td><td>${fmt(s.energy_MWh)}</td><td>${fmt(s.capex_M, 1)}</td><td>${s.cycles}</td><td>${s.avg_lmp_charge}</td><td>${s.avg_lmp_discharge}</td></tr>`;
+    if (r.technology_mix && r.technology_mix.length) {
+      const optimal = !!(META.battery_palettes && META.battery_palettes[r.params.battery_type]), info = r.battery_info || {};
+      h += `<div class="card" style="margin-bottom:12px"><b>${optimal ? "What the optimizer chose" : "Technology built"}</b>
+        <div class="mixbar" role="img" aria-label="Share of battery power by technology">${r.technology_mix.map(m => `<span style="width:${(m.share * 100).toFixed(1)}%;background:${famColor(m.family)}" title="${esc(m.tech)}: ${fmt(m.power_MW)} MW">${m.share >= 0.14 ? esc(m.tech.replace("Li-ion ", "").replace(" flow", "")) + " " + Math.round(m.share * 100) + "%" : ""}</span>`).join("")}</div>
+        <div class="tablewrap"><table><tr><th>Technology</th><th>Sites</th><th>MW</th><th>MWh</th><th>Hours</th><th>Share</th></tr>${r.technology_mix.map(m => `<tr><td style="text-align:left"><span class="sw" style="background:${famColor(m.family)}"></span>${esc(m.tech)}</td><td>${m.sites}</td><td>${fmt(m.power_MW)}</td><td>${fmt(m.energy_MWh)}</td><td>${m.duration_h}</td><td>${Math.round(m.share * 100)}%</td></tr>`).join("")}</table></div>
+        ${optimal ? `<div class="note">Chosen at each site from ${info.considered.length} options${Object.keys(info.skipped || {}).length ? "; skipped as beaten on cost, duration and efficiency: " + Object.keys(info.skipped).map(esc).join(", ") : ""}. A site can use more than one technology. Costs are placeholders.</div>` : ""}</div>`;
+    }
+    h += `<div class="card"><b>Where to build (ranked by size)</b><div class="tablewrap"><table class="sites"><tr><th>#</th><th>Substation</th><th>State</th><th>Technology</th><th>kV</th><th>MW</th><th>MWh</th><th>Capex $M</th><th>Cycles/yr</th><th>Charge $/MWh</th><th>Discharge $/MWh</th></tr>`;
+    for (const s of r.sites) h += `<tr><td>${s.rank}</td><td>${esc(s.name)}</td><td>${esc(s.state)}</td><td><span class="sw" style="background:${famColor(s.family)}"></span>${esc(s.tech)}</td><td>${s.kv}</td><td>${fmt(s.power_MW)}</td><td>${fmt(s.energy_MWh)}</td><td>${fmt(s.capex_M, 1)}</td><td>${s.cycles}</td><td>${s.avg_lmp_charge}</td><td>${s.avg_lmp_discharge}</td></tr>`;
     h += `</table></div><div class="note">Net benefit counts fuel savings plus relieved overload valued at $${fmt(r.params.congestion_value)}/MWh, minus the battery annuity. The plan breaks even if relieving overload is worth at least $${e.breakeven_congestion_value === null ? "–" : fmt(e.breakeven_congestion_value)}/MWh.</div></div>`;
   }
   if (r.weather) {
@@ -365,6 +398,7 @@ function renderResults() {
   for (const s of st) h += `<tr><td>${esc(s)}</td><td>${fmt(val(2026, s))}</td><td>${fmt(val(2035, s))}</td><td>+${fmt(val(2035, s) - val(2026, s))}</td></tr>`;
   h += `</table></div><div class="note">State assumptions are placeholders anchored on NERC, Georgia Power, Dominion and Duke filings; see RESEARCH_BRIEF.md. Solved ${r.n_periods} periods in ${r.solve_seconds}s.</div></div>`;
   box.innerHTML = h;
+  techLegend();
 }
 
 function fillWxLayer() {              // menu of the days whose weather can be drawn on the map
@@ -378,7 +412,7 @@ function setView(v) { view = v; $("vb").classList.toggle("on", v === "before"); 
 
 async function run() {
   const btn = $("run"); btn.disabled = true; $("status").className = ""; const eta = META.eta_seconds[{3: 0, 2: 1, 1: 2}[+$("step").value]]; $("status").textContent = `Optimising… expect about ${eta < 90 ? eta + " seconds" : Math.round(eta / 60) + " minutes"} for this case and resolution.`;
-  const body = {case: $("case").value, year: +$("year").value, growth: $("growth").value, battery_type: $("btype").value, total_mw: +$("total").value, site_cap_mw: +$("cap").value,
+  const body = {case: META.case, year: +$("year").value, growth: $("growth").value, battery_type: $("btype").value, total_mw: +$("total").value, site_cap_mw: +$("cap").value,
     stress: $("stress").value, gas_price: +$("gas").value, congestion_value: +$("cong").value, voll: +$("voll").value, coal_retire_mult: +$("coal").value, tx_growth_pct: +$("tx").value, step_h: +$("step").value};
   body.demand_source = $("demandSource").value;
   if (body.demand_source === "eia930") body.eia_year = +$("eiaYear").value;
@@ -412,6 +446,14 @@ async function loadMeta(c) {
   const resp = await fetch("/api/meta?case=" + encodeURIComponent(c));
   const m = await resp.json(); if (!resp.ok) throw new Error(m.error || "could not load case");
   META = m; RES = null; if (m.has_map) setupProj(); renderResults(); fillWxLayer();
+  $("case").value = m.family || m.case;                     // network-detail variants share their region's entry in the Case list
+  const lv = m.detail_levels || []; $("detailBox").hidden = lv.length < 2; $("detail").innerHTML = "";
+  for (const d of lv) $("detail").add(new Option(d.label, d.name, false, d.name === m.case));
+  $("detailnote").textContent = m.view_only ? 'Viewing only: a study on the full 69 kV network would take about an hour, so Run is turned off. Choose 138 kV or 230 kV to optimise. The "lines down to" filter above the map chooses what is drawn.'
+    : m.fast_only ? `Finer detail runs at the fast 3-hour resolution only and takes about ${Math.round(m.eta_seconds[0] / 60)} minutes or more. The "lines down to" filter above the map chooses what is drawn.` : "";
+  $("run").disabled = !!m.view_only;
+  $("step").disabled = !!m.fast_only; if (m.fast_only) $("step").value = "3";
+  $("minkv").value = String(m.default_min_kv || 138);
   wxFill(m.weather); demandUI();
   $("total").value = m.defaults.total_mw; $("cap").value = m.defaults.site_cap_mw;
   let note = `${m.states.length} states · ${fmt(m.base_load_mw)} MW base load · ${m.nodes.length} nodes · ${m.lines.a.length} lines.`;
@@ -424,7 +466,7 @@ async function init() {
   const first = await (await fetch("/api/meta?case=memphis")).json(); META = first;
   for (const c of first.cases) $("case").add(new Option(c.label, c.name, false, c.name === first.case));
   for (const g of first.growth_presets) $("growth").add(new Option(g, g, false, g === "Base"));
-  for (const t of Object.keys(first.battery_types)) $("btype").add(new Option(t, t, false, t === "Li-ion LFP 4h"));
+  buildBatterySelect(first);
   for (const s of first.stress) $("stress").add(new Option(s, s));
   $("eiaYear").max = first.eia930.latest_year;
   $("eiaYear").value = first.eia930.default_year;
@@ -432,15 +474,24 @@ async function init() {
   $("demandSource").addEventListener("change", demandUI); demandUI();
   $("wxmode").addEventListener("change", wxUI);
   $("wxlayer").addEventListener("change", drawMap);
-  const bn = () => { const p = META.battery_types[$("btype").value]; $("bnote").textContent = `${p.duration_h} h · $${p.capex_per_kw}/kW + $${p.capex_per_kwh}/kWh · ${Math.round(p.round_trip_eff * 100)}% round-trip · ${p.life_years}-yr life (placeholder costs)`; };
+  const bn = () => {
+    const n = $("btype").value, pal = META.battery_palettes && META.battery_palettes[n];
+    if (pal) {
+      const sk = Object.keys(pal.skipped);
+      $("bnote").innerHTML = `The model picks the best technology at <b>each site</b> from ${pal.considered.length} options and may mix technologies at one site.` + (sk.length ? ` Skipped ${sk.length} that another option beats on cost, duration and efficiency: ${sk.map(esc).join(", ")}.` : "") + " Placeholder costs.";
+    } else {
+      const p = META.battery_types[n]; $("bnote").textContent = `${p.family} · ${p.duration_h} h · $${p.capex_per_kw}/kW + $${p.capex_per_kwh}/kWh · ${Math.round(p.round_trip_eff * 100)}% round-trip · ${p.life_years}-yr life (placeholder costs)`;
+    }
+  };
   $("btype").addEventListener("change", bn); bn();
+  $("detail").addEventListener("change", async () => { try { $("status").className = ""; $("status").textContent = "Loading network detail…"; await loadMeta($("detail").value); } catch (e) { $("status").className = "err"; $("status").textContent = e.message; } });
   $("case").addEventListener("change", async () => { try { await loadMeta($("case").value); } catch (e) { $("status").className = "err"; $("status").textContent = e.message; } });
   bindOut("year", "yearO"); bindOut("gas", "gasO"); bindOut("cong", "congO"); bindOut("voll", "vollO"); bindOut("coal", "coalO"); bindOut("tx", "txO");
   $("llm").addEventListener("input", () => { $("llm").dataset.touched = 1; $("llmO").textContent = "×" + $("llm").value; });
   $("growth").addEventListener("change", () => { delete $("llm").dataset.touched; $("llmO").textContent = "preset"; });
   $("run").addEventListener("click", run);
   $("vb").onclick = () => setView("before"); $("va").onclick = () => setView("after");
-  for (const id of ["showSub", "showDC", "show69"]) $(id).addEventListener("change", drawMap);
+  for (const id of ["showSub", "showDC", "minkv"]) $(id).addEventListener("change", drawMap);
   $("basemap").addEventListener("change", () => { drawMap(); updateTiles(); });
   matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { drawMap(); updateTiles(); });
   window.addEventListener("resize", scheduleTiles);

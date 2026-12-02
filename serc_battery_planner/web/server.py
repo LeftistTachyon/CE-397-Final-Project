@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import pickle
 import sys
 import threading
@@ -49,8 +50,24 @@ PRESETS = {   # growth presets: (organic multiplier, large-load multiplier)
 DATA_DIR = ROOT / "data"
 CASE_FILES = {   # name -> (label, file, default total MW, default per-site MW, seconds per run at 3h / 2h / 1h resolution)
     "memphis": ("Memphis area (993 buses, 11 GW)", "memphis_case.json.gz", 1500, 300, (10, 12, 25)),
-    "serc": ("Southeast / SERC backbone (2,044 nodes, 200 GW)", "serc_reduced_case.json.gz", 3000, 500, (60, 150, 300)),
+    "serc": ("Southeast / SERC region (12 states, 200 GW)", "serc_reduced_case.json.gz", 3000, 500, (60, 150, 300)),
+    # finer network detail for the same region: same demand, generators and ties, more nodes and lines (built by build_detail_cases.py)
+    "serc_138": ("Southeast / SERC with 138 kV (11,664 nodes)", "serc_138_case.json.gz", 3000, 500, (300, 300, 300)),
+    "serc_69": ("Southeast / SERC full network, 69 kV (26,631 nodes)", "serc_69_case.json.gz", 3000, 500, (3600, 3600, 3600)),
 }
+# network-detail filter: levels of one region, coarsest first. Variants are not separate cases in the Case list; the page's
+# "Network detail" selector switches between them. Weather and demand data are the family's (the bundle is keyed "serc").
+DETAIL = {"serc": [("serc", 230, "230 kV and up: backbone"), ("serc_138", 138, "138 kV and up"), ("serc_69", 69, "69 kV and up: full network")]}
+FAMILY = {v[0]: fam for fam, lv in DETAIL.items() for v in lv}
+class RunRefused(Exception):
+    """A run the server will not start (shown to the user as a message, not an error)."""
+
+
+# The full 69 kV network (26,631 nodes) can be viewed, but a study on it takes about an hour and 2 GB or more, so Run is off unless
+# the server is started with ALLOW_FULL_DETAIL_RUNS=1.
+VIEW_ONLY = set() if os.environ.get("ALLOW_FULL_DETAIL_RUNS") == "1" else {"serc_69"}
+FAST_ONLY = {"serc_138", "serc_69"}          # finer levels run at the fast 3-hour resolution only (time and memory)
+DEFAULT_MIN_KV = {"memphis": 138, "serc": 230, "serc_138": 230, "serc_69": 230}   # lines the map draws at first
 
 
 def get_case(name: str) -> dict:
@@ -90,7 +107,10 @@ def meta(case_name="memphis") -> dict:
     label, _, tmw, cap, eta = CASE_FILES[case_name]
     return dict(
         case=case_name, has_map=mapped, label=label, defaults=dict(total_mw=tmw, site_cap_mw=cap), eta_seconds=list(eta),
-        cases=[dict(name=k, label=v[0]) for k, v in CASE_FILES.items() if (DATA_DIR / v[1]).exists()],
+        cases=[dict(name=k, label=v[0]) for k, v in CASE_FILES.items() if (DATA_DIR / v[1]).exists() and k not in FAMILY.keys() - set(DETAIL)],
+        family=FAMILY.get(case_name, case_name), fast_only=case_name in FAST_ONLY, view_only=case_name in VIEW_ONLY, default_min_kv=DEFAULT_MIN_KV.get(case_name, 138),
+        detail_levels=[dict(name=n, min_kv=kv, label=f"{lab} ({len(get_case(n)['nodes']):,} nodes)") for n, kv, lab in
+                       DETAIL.get(FAMILY.get(case_name, case_name), []) if (DATA_DIR / CASE_FILES[n][1]).exists()],
         bounds=[float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max())],
         direct_coord_share=float(n["has_coord"].mean()) if "has_coord" in n.columns else 1.0,
         state_labels=[dict(state=st, lat=C.STATE_CENTROID[st][0], lon=C.STATE_CENTROID[st][1]) for st in sorted(set(n.state))
@@ -101,10 +121,11 @@ def meta(case_name="memphis") -> dict:
                enumerate(zip(n.bus, n.name, n.kv, n.state, lat, lon, case["load_mw"]))],
         lines=dict(a=ln.a.astype(int).tolist(), b=ln.b.astype(int).tolist(), limit=[round(float(x), 1) for x in ln.limit]),
         battery_types={k: dict(v) for k, v in C.BATTERY_TYPES.items()},
+        battery_palettes={k: S.palette_info(k) for k in C.BATTERY_PALETTES}, optimal_default=C.OPTIMAL_ALL,
         growth_presets=list(PRESETS), stress=list(W.STRESS), years=list(range(2026, 2036)),
         base_load_mw=float(case["load_mw"].sum()), states=sorted(set(n.state)),
         eia930=EIA.web_options(WD.last_full_year()),
-        weather=weather_meta(case, case_name, mapped),
+        weather=weather_meta(case, FAMILY.get(case_name, case_name), mapped),
     )
 
 
@@ -175,20 +196,25 @@ def run(params: dict) -> dict:
     case_name = params.get("case", "memphis")
     if case_name not in CASE_FILES:
         case_name = "memphis"
+    if case_name in VIEW_ONLY:
+        raise RunRefused("The full 69 kV network is view-only here: a study on it takes about an hour and several GB of memory. "
+                         "Choose 138 kV or 230 kV detail to run the optimisation (or start the server with ALLOW_FULL_DETAIL_RUNS=1).")
     case = get_case(case_name)
     year = int(clamp(params.get("year"), 2026, 2035, 2035))
     gm, lm = PRESETS.get(params.get("growth", "Base"), PRESETS["Base"])
     if params.get("large_load_mult") is not None:                     # explicit slider overrides the preset
         lm = clamp(params["large_load_mult"], 0, 8, lm)
     btype = params.get("battery_type", "Li-ion LFP 4h")
-    if btype not in C.BATTERY_TYPES:
+    if btype not in C.BATTERY_TYPES and btype not in C.BATTERY_PALETTES:
         btype = "Li-ion LFP 4h"
-    spec = O.BatterySpec.from_type(btype)
+    spec, techs = S.resolve_battery(btype)        # techs = technologies the optimizer may pick from at each site, or None
     stress = params.get("stress", "Normal weather")
     if stress not in W.STRESS:
         stress = "Normal weather"
     step_h = int(clamp(params.get("step_h"), 1, 3, 2))
-    profiles, wx_info = weather_profiles(params, case, case_name, step_h)   # bundled real past weather replaces the stylised days
+    if case_name in FAST_ONLY:
+        step_h = 3                                   # finer network detail: the fast resolution only
+    profiles, wx_info = weather_profiles(params, case, FAMILY.get(case_name, case_name), step_h)   # bundled real past weather replaces the stylised days
     if profiles is not None:
         stress = "Normal weather"
     demand_source = params.get("demand_source", "builtin")
@@ -201,7 +227,7 @@ def run(params: dict) -> dict:
             raise EIA.EIAError(f"EIA historical year must be from 2019 to {WD.last_full_year()}.")
         offset = wx_info["utc_offset_h"] if wx_info else WD.std_offset_hours(WD.case_centre(case)[1])
         shapes, demand_info = EIA.organic_load_shapes(
-            case_name, sorted(set(case["nodes"].state)), historical_year, offset, EIA.api_key(),
+            FAMILY.get(case_name, case_name), sorted(set(case["nodes"].state)), historical_year, offset, EIA.api_key(),
         )
         reference_profiles = EIA.attach_shapes(W.build_profiles(stress), shapes, step_h)
         profiles = (reference_profiles if profiles is None else
@@ -222,7 +248,7 @@ def run(params: dict) -> dict:
     ncand = int(clamp(params.get("candidates"), 5, 80, 30))
     t0 = time.time()
     res = S.run_study(case, scen, spec, n_candidates=ncand, total_mw=total_mw, site_cap_mw=site_cap, verbose=False,
-                      profiles=profiles)
+                      profiles=profiles, techs=techs)
     inp, opt, base = res.inp, res.opt, res.base
     if wx_info is not None:
         weather_effect(case, scen, inp, wx_info, reference_profiles)
@@ -242,6 +268,7 @@ def run(params: dict) -> dict:
                           lat=ll(nodes, nd)[0], lon=ll(nodes, nd)[1], power_MW=round(float(r.power_MW), 1),
                           energy_MWh=round(float(r.energy_MWh), 1), capex_M=round(float(r.capex_M), 1),
                           annual_cost_M=round(float(r.annual_cost_M), 2), cycles=round(float(r.cycles_per_year)),
+                          tech=str(r.tech), family=str(r.family), duration_h=float(r.duration_h),
                           avg_lmp_charge=round(float(r.avg_lmp_charge), 1), avg_lmp_discharge=round(float(r.avg_lmp_discharge), 1)))
     traj = D.scenario_summary(case, years=range(2026, 2036), growth_mult=gm, large_load_mult=lm)
     eco = S.economics(base, opt)
@@ -249,6 +276,9 @@ def run(params: dict) -> dict:
         params=dict(case=case_name, year=year, growth=params.get("growth", "Base"), large_load_mult=lm, battery_type=btype, stress=stress,
                     total_mw=total_mw, site_cap_mw=site_cap, step_h=step_h, congestion_value=scen.congestion_value, voll=scen.voll),
         sites=sites, summary=res.summary.round(3).to_dict(orient="records"),
+        technology_mix=[dict(tech=m.tech, family=m.family, duration_h=float(m.duration_h), sites=int(m.sites), power_MW=round(float(m.power_MW), 1),
+                             energy_MWh=round(float(m.energy_MWh), 1), share=round(float(m.share_MW), 4)) for m in S.technology_mix(res.sites).itertuples()],
+        battery_info=S.palette_info(btype) or dict(name=btype, considered=[btype], skipped={}),
         economics={k: (None if not np.isfinite(v) else round(float(v), 2)) for k, v in eco.items()},
         line_loading_before=np.round(load_pct_b).astype(int).tolist(), line_loading_after=np.round(load_pct_a).astype(int).tolist(),
         line_overload_gwh_before=np.round(over_b, 2).tolist(), line_overload_gwh_after=np.round(over_a, 2).tolist(),
@@ -300,7 +330,7 @@ class Handler(BaseHTTPRequestHandler):
                         if len(CACHE) > 40:
                             CACHE.pop(next(iter(CACHE)))
             self._send(200, json.dumps(CACHE[key]).encode())
-        except (WD.WeatherError, EIA.EIAError) as exc:
+        except (WD.WeatherError, EIA.EIAError, RunRefused) as exc:
             self._send(400, json.dumps({"error": str(exc)}).encode())
         except Exception as exc:            # never leak a traceback to the browser
             traceback.print_exc()

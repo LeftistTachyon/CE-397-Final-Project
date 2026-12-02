@@ -86,6 +86,7 @@ class StudyResult:
     summary: pd.DataFrame
     inp: O.Inputs
     spec: O.BatterySpec
+    techs: list | None = None  # technologies the optimizer could pick from at every site ('optimal battery' runs)
 
 
 def summarize(base: O.Result, opt: O.Result, spec: O.BatterySpec) -> pd.DataFrame:
@@ -141,6 +142,48 @@ def economics(base: O.Result, opt: O.Result) -> dict:
     )
 
 
+def prune_dominated(specs: list) -> tuple[list, dict]:
+    """Drop technologies that another one beats on every count: cost per MW-year no higher, duration no shorter, round-trip
+    efficiency no lower (and strictly better in at least one). A site never needs a beaten technology, so removing it changes no
+    answer; it only makes the LP smaller. Returns (kept, {dropped name: name that beats it}). Re-evaluated on every call, so
+    editing costs in config.py changes what is dropped."""
+    def beats(b, a):
+        ge = (b.annual_cost_per_mw <= a.annual_cost_per_mw + 1e-9 and b.duration_h >= a.duration_h - 1e-9
+              and b.round_trip_eff >= a.round_trip_eff - 1e-9)
+        strict = (b.annual_cost_per_mw < a.annual_cost_per_mw - 1e-9 or b.duration_h > a.duration_h + 1e-9
+                  or b.round_trip_eff > a.round_trip_eff + 1e-9)
+        return ge and strict
+    kept, dropped = [], {}
+    for a in specs:
+        by = next((b.name for b in specs if b is not a and beats(b, a)), None)
+        if by is None:
+            kept.append(a)
+        else:
+            dropped[a.name] = by
+    return kept, dropped
+
+
+def resolve_battery(name: str) -> tuple[O.BatterySpec, list | None]:
+    """A battery choice by name -> (spec, techs).
+    A catalogue name (e.g. "Li-ion LFP 4h") is ONE technology: techs is None.
+    An "Optimal: ..." name returns the palette the optimizer may use at EVERY site: it picks the cheapest technology (or mix of
+    technologies) per site. Technologies beaten on every count by another in the palette are left out (see prune_dominated).
+    `spec` is then a stand-in carrying the palette's name."""
+    if name in C.BATTERY_PALETTES:
+        techs, _ = prune_dominated([O.BatterySpec.from_type(n) for n in C.BATTERY_PALETTES[name]])
+        from dataclasses import replace as _rep
+        return _rep(techs[0], name=name, family="Mixed"), techs
+    return O.BatterySpec.from_type(name), None
+
+
+def palette_info(name: str) -> dict | None:
+    """What an 'Optimal: ...' choice considers: the technologies kept and those skipped (with what beats them)."""
+    if name not in C.BATTERY_PALETTES:
+        return None
+    kept, dropped = prune_dominated([O.BatterySpec.from_type(n) for n in C.BATTERY_PALETTES[name]])
+    return dict(name=name, considered=[t.name for t in kept], skipped=dropped)
+
+
 def run_study(
     case: dict,
     scen: O.Scenario,
@@ -151,6 +194,7 @@ def run_study(
     profiles=None,
     verbose=True,
     forced_nodes: list[int] | None = None,
+    techs: list | None = None,
 ) -> StudyResult:
     spec = spec or O.BatterySpec()
     inp = O.build_inputs(case, scen, profiles)
@@ -183,30 +227,36 @@ def run_study(
             p_total_max=total_mw,
             verbose=verbose,
             initial_active_lines=base.active_line_indices,
+            techs=techs,
         )
         if len(nodes) and total_mw != 0
         else base
     )
-    sites = describe_sites(opt, inp, spec, cands)
+    sites = describe_sites(opt, inp, spec, cands, techs=techs)
     return StudyResult(
-        scen, base, opt, cands, sites, summarize(base, opt, spec), inp, spec
+        scen, base, opt, cands, sites, summarize(base, opt, spec), inp, spec, techs
     )
 
 
 def describe_sites(
-    opt: O.Result, inp: O.Inputs, spec: O.BatterySpec, cands: pd.DataFrame | None = None
+    opt: O.Result,
+    inp: O.Inputs,
+    spec: O.BatterySpec,
+    cands: pd.DataFrame | None = None,
+    techs: list | None = None,
 ) -> pd.DataFrame:
+    """One row per (site, technology) that was built, largest first. With an 'optimal battery' run a site can appear
+    twice if the optimizer mixed two technologies there."""
     rows = []
     nodes = inp.net.nodes
     w = opt.weights
-    for nd, mw in sorted(opt.battery_mw.items(), key=lambda kv: -kv[1]):
-        b = opt.batt[nd]
-        rev = float(
-            (w * (b["d"] - b["c"]) * opt.lmp[:, nd]).sum()
-        )  # LMP revenue (energy arbitrage) $/yr
-        cyc = float(
-            (w * b["d"]).sum() / max(mw * spec.duration_h, 1e-9)
-        )  # full-equivalent cycles per year
+    specs = {t.name: t for t in (techs or [])}
+    specs.setdefault(spec.name, spec)
+    for u in sorted(opt.units or [], key=lambda u: -u["MW"]):
+        sp_ = specs.get(u["tech"]) or O.BatterySpec.from_type(u["tech"])
+        nd, mw, c, d = u["node"], u["MW"], u["c"], u["d"]
+        rev = float((w * (d - c) * opt.lmp[:, nd]).sum())  # LMP revenue (energy arbitrage) $/yr
+        cyc = float((w * d).sum() / max(mw * sp_.duration_h, 1e-9))  # full-equivalent cycles per year
         rows.append(
             dict(
                 node=nd,
@@ -214,24 +264,33 @@ def describe_sites(
                 name=str(nodes.name[nd]).strip(),
                 state=nodes.state[nd],
                 kv=nodes.kv[nd],
+                tech=sp_.name,
+                family=sp_.family,
+                duration_h=sp_.duration_h,
                 power_MW=mw,
-                energy_MWh=mw * spec.duration_h,
-                capex_M=mw * spec.capex_per_mw / 1e6,
-                annual_cost_M=mw * spec.annual_cost_per_mw / 1e6,
+                energy_MWh=mw * sp_.duration_h,
+                capex_M=mw * sp_.capex_per_mw / 1e6,
+                annual_cost_M=mw * sp_.annual_cost_per_mw / 1e6,
                 lmp_revenue_M=rev / 1e6,
                 cycles_per_year=cyc,
-                avg_lmp_charge=float(
-                    (w * b["c"] * opt.lmp[:, nd]).sum() / max((w * b["c"]).sum(), 1e-9)
-                ),
-                avg_lmp_discharge=float(
-                    (w * b["d"] * opt.lmp[:, nd]).sum() / max((w * b["d"]).sum(), 1e-9)
-                ),
+                avg_lmp_charge=float((w * c * opt.lmp[:, nd]).sum() / max((w * c).sum(), 1e-9)),
+                avg_lmp_discharge=float((w * d * opt.lmp[:, nd]).sum() / max((w * d).sum(), 1e-9)),
             )
         )
     df = pd.DataFrame(rows)
     if len(df):
         df["rank"] = np.arange(1, len(df) + 1)
     return df
+
+
+def technology_mix(sites: pd.DataFrame) -> pd.DataFrame:
+    """MW, MWh and share by technology across all sites (what the 'optimal battery' option chose)."""
+    if not len(sites):
+        return pd.DataFrame(columns=["tech", "family", "duration_h", "sites", "power_MW", "energy_MWh", "share_MW"])
+    g = sites.groupby(["tech", "family", "duration_h"], as_index=False).agg(
+        sites=("node", "nunique"), power_MW=("power_MW", "sum"), energy_MWh=("energy_MWh", "sum"))
+    g["share_MW"] = g.power_MW / g.power_MW.sum()
+    return g.sort_values("power_MW", ascending=False).reset_index(drop=True)
 
 
 def sequential_siting(
@@ -396,12 +455,11 @@ def compare_battery_types(
 ) -> tuple[pd.DataFrame, dict]:
     """Run the full study once per battery technology so a customer can see the optimal sites and the
     economics of each. Returns (comparison table, {type: StudyResult})."""
-    types = types or list(C.BATTERY_TYPES)
+    types = types or (list(C.BATTERY_TYPES) + [C.OPTIMAL_ALL])
     out, rows = {}, []
     for t in types:
-        res = run_study(
-            case, scen, O.BatterySpec.from_type(t), verbose=False, **study_kw
-        )
+        spec_t, techs_t = resolve_battery(t)
+        res = run_study(case, scen, spec_t, verbose=False, techs=techs_t, **study_kw)
         out[t] = res
         eco = economics(res.base, res.opt)
         top = res.sites.iloc[0] if len(res.sites) else None
@@ -415,6 +473,7 @@ def compare_battery_types(
                 energy_only_net_M=eco["energy_only_net_M"],
                 breakeven_congestion_value=eco["breakeven_congestion_value"],
                 top_site=f"{top['name']} ({top.state})" if top is not None else "-",
+                mix="; ".join(f"{r.tech} {r.power_MW:.0f} MW" for r in technology_mix(res.sites).itertuples()) if len(res.sites) else "-",
             )
         )
     return pd.DataFrame(rows), out

@@ -1,4 +1,6 @@
-# SERC battery siting planner
+# Grid Battery Optimizer for SERC Region
+
+By: Ajay, Jed, Ritvick
 
 Finds where to put the next grid batteries in the SERC footprint, given 10-year demand growth and
 weather, by co-optimising dispatch and battery size/location on a reduced version of the PowerWorld
@@ -7,6 +9,8 @@ Eastern Interconnect case. Includes a Streamlit app for non-programmers.
 ## Quick start
 ```bash
 pip install -r requirements.txt
+python tests/test_detail_levels.py              # 5 tests of the 230 / 138 / 69 kV levels (no optimisation), ~10 s
+python tests/test_batteries.py                 # 7 tests of the battery catalogue and the optimal choice, ~1 min
 python tests/test_core.py                      # 18 sanity tests, ~15 s
 python run_pipeline.py --year 2035 --step-h 3  # fast run (~1 min); --step-h 1 = hourly (~5 min)
 streamlit run app.py                           # interactive app
@@ -37,10 +41,48 @@ This matters: freezing the ties (`--no-interchange`) leaves 4.4 TWh of 2035 cong
 them leaves roughly 1.0-1.6 TWh across a wide range of tie assumptions. Neighbours are assumed to have the
 power - NERC rates PJM and MISO high-risk, so test lower `tie_use_frac` values.
 
-## Battery technologies
-`config.BATTERY_TYPES` holds presets (Li-ion LFP 2/4/8 h, sodium-ion 4 h, vanadium flow 8 h). Costs and
-efficiencies are placeholders to verify. Multi-day long-duration storage (e.g. iron-air) is not offered
-because the model optimises independent 24-hour days.
+## Battery technologies and the "Optimal" choice
+`config.BATTERY_TYPES` holds **22 technologies** in 7 families: lithium-ion LFP (1, 2, 4, 6, 8, 10 h), lithium-ion NMC (2, 4 h),
+sodium-ion (2, 4, 6 h), vanadium flow (4 to 12 h), iron flow (8, 10, 12 h), zinc flow (4, 6 h) and lead-carbon (4 h). Cost =
+`capex_per_kw + capex_per_kwh x hours`, the same structure as NREL's ATB. **The lithium-ion shape follows NREL; every other cost is a
+rough placeholder**: replace them with the PNNL Energy Storage Cost and Performance Database (or vendor quotes) before using a
+technology comparison for a decision. Multi-day storage (iron-air, hydrogen, pumped hydro) is not offered because the model
+optimises independent 24-hour days.
+
+**Optimal choices** (`config.BATTERY_PALETTES`, first group in the website's dropdown): the optimizer may use ANY technology in a
+list at EACH candidate site, so it chooses the cheapest way to meet the need at that site, even a mix of technologies. Three lists:
+all options, lithium-ion durations, and long duration (6 h and up). The result shows the technology at every site and a summary of the
+mix. Options that another option beats on cost, duration and efficiency are dropped first (`siting.prune_dominated`): that is exact, it
+only makes the problem smaller (under the current placeholder costs 7 of the 22 are dropped). From the command line:
+`python run_pipeline.py --case serc --battery-type optimal` (or any name from `--help`). An optimal run takes about 1.5 to 2 times
+as long as a single technology (about 2 minutes for SERC at 3-hour resolution). Because it can only help, an optimal result is never
+worse than the best single technology (tested in `tests/test_batteries.py`).
+
+## Network detail: 230 kV, 138 kV, 69 kV
+The SERC case can be run at three levels of network detail (website: **Network detail** under the Case list). Every level has the same
+200,506 MW of demand, the same generators and the same 181 tie lines; only the number of nodes and lines changes, because buses below
+the cutoff are no longer folded into their nearest backbone node.
+
+| Level | Nodes | Lines | Study time (fast 3 h) | Memory | On the website |
+|---|---|---|---|---|---|
+| 230 kV and up (backbone) | 2,044 | 2,710 | about 1 minute | about 350 MB | runs, any resolution |
+| 138 kV and up | 11,664 | 15,003 | about 5 minutes (measured: 298 s) | about 1.2 GB | runs, 3-hour resolution only |
+| 69 kV and up (full network) | 26,631 | 36,639 | over an hour (the baseline alone took over 10 minutes and did not finish) | 2 GB or more | **view only**; set `ALLOW_FULL_DETAIL_RUNS=1` to run it |
+
+The **lines down to** filter above the map (345 / 230 / 138 / 69 kV) chooses which lines and substations are drawn, at any level; it only
+affects the picture, not the model. A line counts at a voltage when both of its ends are at least that voltage.
+
+Things to know before trusting a finer run:
+* **Results change with the level of detail.** Same settings (SERC, 2035, base growth, Li-ion 4 h, built-in demand shapes): the backbone
+  places 970 MW at 7 sites for $191M net benefit; 138 kV places 179 MW at 2 sites (both 138 kV substations) for $45M, because its 2035
+  line overload is much smaller (173 GWh against 1,029 GWh) once power can use the parallel 138 kV paths.
+* **New data-center load goes on the same buses at every level** (`hotspot_load_mw` in the case files). Without this, the 230 kV nodes of the
+  finer cases carry almost no load of their own, the placement rule piled up to 3.2 GW on one node, and the 2035 overload at 138 kV came out
+  at 9,656 GWh, an artifact.
+* **Weather:** the bundled weather has cells only where the backbone has nodes. About 2 to 3% of the finer cases' substations (249 at 138 kV,
+  693 at 69 kV) fall in other cells and use the nearest bundled cell (never more than 2 cells away).
+* The 138 kV and 69 kV lines come from the synthetic Texas A&M case; we have not checked their ratings against real data.
+* Rebuild the finer cases from the PowerWorld export with `python build_detail_cases.py --raw ...RAW --sup ...-sup.csv`.
 
 ## Demand data for any DC-OPF
 `python export_demand.py --scenario base|low|high --out demand_data` writes plain CSVs (by state-year and by

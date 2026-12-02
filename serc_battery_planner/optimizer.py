@@ -91,6 +91,7 @@ class BatterySpec:
     round_trip_eff: float = C.BATTERY["round_trip_eff"]
 
     name: str = "Li-ion LFP 4h"
+    family: str = "Lithium-ion"
 
     @classmethod
     def from_type(cls, name: str, **overrides) -> "BatterySpec":
@@ -341,6 +342,7 @@ class Result:
     periods: list | None = None
     weights: np.ndarray | None = None
     active_line_indices: np.ndarray | None = None
+    units: list | None = None  # one entry per (site, technology) that was built: node, tech, family, MW, series
 
 
 def _solve_once(
@@ -354,9 +356,15 @@ def _solve_once(
     want_duals: bool,
     time_limit=900,
     p_existing: np.ndarray | None = None,
+    unit_specs: list | None = None,
 ):
     net, T, G, N = inp.net, len(inp.periods), len(inp.gens), inp.net.N
     K = len(cand)
+    # one battery 'unit' per (site, technology); with a single technology every unit shares `spec`
+    us = unit_specs if unit_specs is not None else [spec] * K
+    u_dur = np.array([u.duration_h for u in us], float)
+    u_eta = np.sqrt(np.array([u.round_trip_eff for u in us], float))
+    u_cost = np.array([u.annual_cost_per_mw for u in us], float)
     sc0 = inp.scenario
     shn = (
         np.where(inp.load.max(axis=0) > 0.5)[0]
@@ -427,7 +435,7 @@ def _solve_once(
             ]  # cannot shed more than the node's load
     if K:
         if p_fixed is None:
-            cost[off_P : off_P + K] = spec.annual_cost_per_mw
+            cost[off_P : off_P + K] = u_cost
             ex = np.zeros(K) if p_existing is None else p_existing
             lb[off_P : off_P + K] = ex
             ub[off_P : off_P + K] = ex + p_site_max
@@ -488,7 +496,6 @@ def _solve_once(
             add(r0, vex(t), -Dq)
         beq[r0 : r0 + N] = inp.load[t] - inp.bi
     if K:
-        eta = np.sqrt(spec.round_trip_eff)
         dl = inp.day_len
         for t in range(T):
             day, h = divmod(t, dl)
@@ -497,8 +504,8 @@ def _solve_once(
             ik = sp.identity(K, format="coo")
             add(r0, vs(tn), ik)
             add(r0, vs(t), -ik)
-            add(r0, vc(t), -eta * inp.dt * ik)
-            add(r0, vd(t), (inp.dt / eta) * ik)
+            add(r0, vc(t), -inp.dt * sp.diags(u_eta, format="coo"))
+            add(r0, vd(t), inp.dt * sp.diags(1.0 / u_eta, format="coo"))
     Aeq = sp.coo_matrix(
         (
             np.concatenate(blocks_v),
@@ -519,7 +526,7 @@ def _solve_once(
                 iv.append(np.full(K, 1.0))
                 ir.append(rows)
                 ic.append(off_P + np.arange(K))
-                iv.append(np.full(K, -(spec.duration_h if blk == 2 else 1.0)))
+                iv.append(-u_dur if blk == 2 else -np.ones(K))
                 bub.append(np.zeros(K))
                 nrow += K
         if p_fixed is None:
@@ -528,6 +535,17 @@ def _solve_once(
             iv.append(np.ones(K))
             bub.append(np.array([p_total_max]))
             nrow += 1
+            # several technologies can share a site: their power together stays within the site cap
+            if len(np.unique(cand)) < K:
+                for nd in np.unique(cand):
+                    idx = np.where(cand == nd)[0]
+                    if len(idx) > 1:
+                        ir.append(np.full(len(idx), nrow))
+                        ic.append(off_P + idx)
+                        iv.append(np.ones(len(idx)))
+                        ex_sum = 0.0 if p_existing is None else float(np.asarray(p_existing)[idx].sum())
+                        bub.append(np.array([p_site_max + ex_sum]))
+                        nrow += 1
     if Q and sc.max_net_import_mw is not None:
         for t in range(T):
             ir.append(np.full(2 * Q, nrow))
@@ -603,6 +621,14 @@ def _solve_once(
     )
 
 
+def _mw_by_node(cand, Pk) -> dict:
+    out: dict = {}
+    for j, nd in enumerate(cand):
+        if Pk[j] > 1e-3:
+            out[int(nd)] = out.get(int(nd), 0.0) + float(Pk[j])
+    return out
+
+
 def solve(
     inp: Inputs,
     cand=None,
@@ -614,12 +640,19 @@ def solve(
     verbose=True,
     p_existing=None,
     initial_active_lines=None,
+    techs=None,
 ) -> Result:
     """Solve the co-optimisation. `cand` = candidate battery nodes (array of node idx).
     If `p_fixed` (MW per candidate) is given, batteries are fixed and only operation is optimised.
     """
     spec = spec or BatterySpec()
     cand = np.array(cand if cand is not None else [], int)
+    unit_specs = None
+    if techs:  # 'optimal battery': every site may use any of these technologies (the LP picks)
+        unit_specs = [t for _ in range(len(cand)) for t in techs]
+        cand = np.repeat(cand, len(techs))
+        if p_existing is not None:
+            p_existing = np.repeat(np.asarray(p_existing, float), len(techs))
     net = inp.net
     T, G, N = len(inp.periods), len(inp.gens), net.N
 
@@ -647,6 +680,7 @@ def solve(
             active,
             True,
             p_existing=p_existing,
+            unit_specs=unit_specs,
         )
         t_total += dt
         if res.status != 0:
@@ -674,14 +708,21 @@ def solve(
         [x[ix["vsh"](t) : ix["vsh"](t) + ix["nsh"]].sum() for t in range(T)]
     )
     Pk = x[ix["off_P"] : ix["off_P"] + K] if K else np.array([])
-    batt = {}
+    batt, units = {}, []
+    us = unit_specs if unit_specs is not None else [spec] * K
     for j, nd in enumerate(cand):
         if Pk[j] > 1e-3:
-            batt[int(nd)] = dict(
+            ser = dict(
                 c=np.array([x[ix["vc"](t) + j] for t in range(T)]),
                 d=np.array([x[ix["vd"](t) + j] for t in range(T)]),
                 s=np.array([x[ix["vs"](t) + j] for t in range(T)]),
             )
+            units.append(dict(node=int(nd), tech=us[j].name, family=us[j].family, MW=float(Pk[j]), duration_h=us[j].duration_h, **ser))
+            if int(nd) in batt:  # several technologies at one site: the site's series is their sum
+                for key in ("c", "d", "s"):
+                    batt[int(nd)][key] = batt[int(nd)][key] + ser[key]
+            else:
+                batt[int(nd)] = {k: v.copy() for k, v in ser.items()}
     ov = 0.0
     if ix["n_act"]:
         for t in range(T):
@@ -714,14 +755,11 @@ def solve(
         prod_cost=prod,
         unserved_mwh=float((w * shed).sum()),
         overload_mwh=ov,
-        batt_annual_cost=(
-            float(Pk.sum() * spec.annual_cost_per_mw)
-            if (K and p_fixed is None)
-            else float(Pk.sum() * spec.annual_cost_per_mw) if K else 0.0
-        ),
+        batt_annual_cost=float(sum(Pk[j] * us[j].annual_cost_per_mw for j in range(K))) if K else 0.0,
         consumer_payment=consumer,
         lmp=lmp,
-        battery_mw={int(nd): float(Pk[j]) for j, nd in enumerate(cand) if Pk[j] > 1e-3},
+        battery_mw=_mw_by_node(cand, Pk),
+        units=units,
         gen_dispatch=g,
         batt=batt,
         flows=flows,

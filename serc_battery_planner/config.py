@@ -95,16 +95,56 @@ BATTERY = dict(
 
 
 # ---------------------------------------------------------------------------
-# Battery technology presets   [assumption - 2026 ballpark, VERIFY against NREL ATB / vendor quotes]
-# Same fields as BatterySpec. Multi-day long-duration storage (e.g. iron-air, 100 h) is NOT offered:
-# the model uses independent 24-hour representative days, so it cannot value multi-day shifting.
+# Battery technology catalogue   [PLACEHOLDER COSTS - ballpark 2026 values, VERIFY before relying on them]
+# Cost model (same structure as NREL's ATB): installed cost ($/kW) = capex_per_kw + capex_per_kwh x duration.
+#   * Lithium-ion LFP / NMC: shape follows NREL ATB 2024 (2-10 h systems; pack cost per kWh x hours + balance of system per kW).
+#     NREL's 2023 projections for 4 h systems are $245 / $326 / $403 per kWh (low / mid / high) in 2030.
+#   * Sodium-ion, vanadium flow, iron flow, zinc flow and lead-carbon: ROUGH placeholders. DOE's PNNL Energy Storage Cost and
+#     Performance Database (v2024) has sourced figures for lithium-ion, lead-acid, vanadium flow and zinc batteries; replace these
+#     numbers with it (or with vendor quotes) before using any technology comparison for a decision.
+# Multi-day storage (iron-air, 100 h, hydrogen, pumped hydro) is NOT offered: the model uses independent 24-hour days, so it
+# cannot value shifting energy across days.
 # ---------------------------------------------------------------------------
+def _batt(family, dur, kw, kwh, fom, life, rte):
+    return dict(family=family, duration_h=float(dur), capex_per_kw=float(kw), capex_per_kwh=float(kwh),
+                fom_per_kw_year=float(fom), life_years=int(life), discount_rate=0.07, round_trip_eff=float(rte))
+
+
+LI, LIN, NA, VF, IF, ZN, PB = "Lithium-ion (LFP)", "Lithium-ion (NMC)", "Sodium-ion", "Vanadium flow", "Iron flow", "Zinc flow", "Lead-carbon"
 BATTERY_TYPES = {
-    "Li-ion LFP 2h":        dict(duration_h=2.0, capex_per_kw=250.0, capex_per_kwh=350.0, fom_per_kw_year=10.0, life_years=15, discount_rate=0.07, round_trip_eff=0.86),
-    "Li-ion LFP 4h":        dict(duration_h=4.0, capex_per_kw=250.0, capex_per_kwh=330.0, fom_per_kw_year=10.0, life_years=15, discount_rate=0.07, round_trip_eff=0.86),
-    "Li-ion LFP 8h":        dict(duration_h=8.0, capex_per_kw=250.0, capex_per_kwh=300.0, fom_per_kw_year=12.0, life_years=15, discount_rate=0.07, round_trip_eff=0.85),
-    "Sodium-ion 4h":        dict(duration_h=4.0, capex_per_kw=250.0, capex_per_kwh=280.0, fom_per_kw_year=10.0, life_years=12, discount_rate=0.07, round_trip_eff=0.82),
-    "Vanadium flow 8h":     dict(duration_h=8.0, capex_per_kw=800.0, capex_per_kwh=250.0, fom_per_kw_year=15.0, life_years=20, discount_rate=0.07, round_trip_eff=0.70),
+    "Li-ion LFP 1h":     _batt(LI, 1, 250, 380, 8, 15, 0.86),
+    "Li-ion LFP 2h":     _batt(LI, 2, 250, 350, 10, 15, 0.86),
+    "Li-ion LFP 4h":     _batt(LI, 4, 250, 330, 10, 15, 0.86),
+    "Li-ion LFP 6h":     _batt(LI, 6, 250, 315, 11, 15, 0.85),
+    "Li-ion LFP 8h":     _batt(LI, 8, 250, 300, 12, 15, 0.85),
+    "Li-ion LFP 10h":    _batt(LI, 10, 250, 290, 14, 15, 0.84),
+    "Li-ion NMC 2h":     _batt(LIN, 2, 260, 380, 10, 13, 0.88),
+    "Li-ion NMC 4h":     _batt(LIN, 4, 260, 360, 10, 13, 0.88),
+    "Sodium-ion 2h":     _batt(NA, 2, 250, 300, 10, 12, 0.82),
+    "Sodium-ion 4h":     _batt(NA, 4, 250, 280, 10, 12, 0.82),
+    "Sodium-ion 6h":     _batt(NA, 6, 250, 270, 11, 12, 0.81),
+    "Vanadium flow 4h":  _batt(VF, 4, 800, 280, 15, 20, 0.70),
+    "Vanadium flow 6h":  _batt(VF, 6, 800, 260, 15, 20, 0.70),
+    "Vanadium flow 8h":  _batt(VF, 8, 800, 250, 15, 20, 0.70),
+    "Vanadium flow 10h": _batt(VF, 10, 800, 240, 16, 20, 0.70),
+    "Vanadium flow 12h": _batt(VF, 12, 800, 230, 16, 20, 0.70),
+    "Iron flow 8h":      _batt(IF, 8, 700, 190, 15, 20, 0.68),
+    "Iron flow 10h":     _batt(IF, 10, 700, 180, 15, 20, 0.68),
+    "Iron flow 12h":     _batt(IF, 12, 700, 170, 15, 20, 0.68),
+    "Zinc flow 4h":      _batt(ZN, 4, 500, 300, 15, 15, 0.72),
+    "Zinc flow 6h":      _batt(ZN, 6, 500, 280, 15, 15, 0.72),
+    "Lead-carbon 4h":    _batt(PB, 4, 200, 360, 12, 12, 0.78),
+}
+
+# "Optimal" choices: the optimizer may use ANY technology in the list at EACH candidate site and picks the cheapest way to
+# meet the need there (it can even mix technologies at one site). Result tables report the technology chosen per site.
+OPTIMAL_ALL = "Optimal: best battery at each site (all options)"
+OPTIMAL_LI = "Optimal: best lithium-ion duration at each site"
+OPTIMAL_LONG = "Optimal: best long-duration battery (6 h and up) at each site"
+BATTERY_PALETTES = {
+    OPTIMAL_ALL: list(BATTERY_TYPES),
+    OPTIMAL_LI: [n for n, v in BATTERY_TYPES.items() if v["family"].startswith("Lithium")],
+    OPTIMAL_LONG: [n for n, v in BATTERY_TYPES.items() if v["duration_h"] >= 6],
 }
 
 

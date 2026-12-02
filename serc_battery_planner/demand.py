@@ -93,10 +93,15 @@ def build_load_scenario(case: dict, year: int, growth_mult: float = 1.0, large_l
     f = ramp(year, shape)
     share = case.get("state_share", {})          # fraction of each state's growth that falls inside this case
     min_kv = case.get("hotspot_min_kv", 230.0)
+    # Finer network detail (138 kV / 69 kV cases) carry the local load on lower-voltage nodes, so the 230 kV+ nodes alone would be a poor
+    # guide to where new large loads go. Those cases store the load each 230 kV+ node has in the backbone case; using it puts the new
+    # data centers on the same buses, in the same amounts, at every level of detail.
+    hs_load = case.get("hotspot_load_mw")
+    hs_load = base if hs_load is None else np.asarray(hs_load, float)
     for st, (cagr, gw, _) in STATE_SCENARIO.items():
         m = (nodes.state == st).to_numpy()
         organic[m] = base[m] * (1 + cagr * growth_mult) ** (year - BASE_YEAR)
-        idx, w = pick_hotspots(nodes, base, st, min_kv=min_kv)
+        idx, w = pick_hotspots(nodes, hs_load, st, min_kv=min_kv)
         if len(idx):
             large[idx] += gw * share.get(st, 1.0) * 1000.0 * f * large_load_mult * w
     for c in custom_large_loads or []:

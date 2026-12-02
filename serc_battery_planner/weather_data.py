@@ -798,6 +798,9 @@ def past_events_for_case(case: dict, lat: float | None = None, lon: float | None
 # ---------------------------------------------------------------------------
 # Bundled past-event weather (data/weather_events): real data shipped with the project, nothing downloads at run time
 # ---------------------------------------------------------------------------
+MAX_CELL_GAP = 2.0   # substations outside the bundled cells may use the nearest cell if it is within this many cell widths
+
+
 class BundleSource:
     """Real hourly weather for a case's design spells and past events, read from data/weather_events/<case>.npz.
 
@@ -828,11 +831,20 @@ class BundleSource:
         """Give every node of the case its weather cell in the bundle."""
         n, res = case["nodes"], self.cells["res"]
         key = {(int(round(a / res)), int(round(b / res))): i for i, (a, b) in enumerate(zip(self.cells["lat"], self.cells["lon"]))}
-        try:
-            cell = np.array([key[(int(round(a / res)), int(round(b / res)))] for a, b in zip(n.lat, n.lon)], int)
-        except KeyError:
-            raise WeatherError("The bundled weather does not cover every substation of this case; rebuild it with "
-                               "tools/build_weather_bundle.py.") from None
+        cell = np.array([key.get((int(round(a / res)), int(round(b / res))), -1) for a, b in zip(n.lat, n.lon)], int)
+        # Finer network detail (138 kV / 69 kV cases) has a few substations in grid cells where the bundle holds no weather (the
+        # bundle was built around the 230 kV backbone). They take the nearest bundled cell, within MAX_CELL_GAP cell widths.
+        self.nearest_cell_nodes = int((cell < 0).sum())
+        if self.nearest_cell_nodes:
+            la, lo = self.cells["lat"], self.cells["lon"]
+            for j in np.where(cell < 0)[0]:
+                a, b = float(n.lat.iloc[j]), float(n.lon.iloc[j])
+                d = np.hypot(la - a, (lo - b) * np.cos(np.radians(a)))
+                k = int(np.argmin(d))
+                if d[k] > MAX_CELL_GAP * res:
+                    raise WeatherError("The bundled weather does not cover every substation of this case (one is more than "
+                                       f"{MAX_CELL_GAP:g} cells from any bundled cell); rebuild it with tools/build_weather_bundle.py.")
+                cell[j] = k
         w = np.bincount(cell, weights=np.asarray(case["load_mw"], float).clip(min=0), minlength=len(self.cells["lat"])) + 1e-9
         self.cells = dict(self.cells, cell=cell, w=w)
         return self

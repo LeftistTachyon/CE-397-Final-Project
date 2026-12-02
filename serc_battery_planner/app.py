@@ -94,8 +94,13 @@ gas_mult = sb.slider("New gas build (× plan)", 0.0, 2.0, 1.0, 0.1)
 tx_g = sb.slider("Transmission build-out (%/yr)", 0.0, 8.0, 3.0, 0.5) / 100
 
 sb.header("4 · Batteries")
-btype = sb.selectbox("Battery technology", list(C.BATTERY_TYPES) + ["Custom"], index=1)
-if btype == "Custom":
+opts = list(C.BATTERY_PALETTES) + list(C.BATTERY_TYPES) + ["Custom"]
+btype = sb.selectbox("Battery technology", opts, index=opts.index("Li-ion LFP 4h"))
+techs = None
+if btype in C.BATTERY_PALETTES:
+    spec, techs = S.resolve_battery(btype)
+    sb.caption(f"The model picks the best of {len(techs)} technologies at each site and may mix them. Placeholder costs.")
+elif btype == "Custom":
     dur = sb.select_slider("Duration (hours)", [1, 2, 4, 6, 8, 10], 4)
     cap_kwh = sb.number_input("Energy cost ($/kWh)", 50, 1000, 330, 10)
     cap_kw = sb.number_input("Power cost ($/kW)", 50, 1500, 250, 10)
@@ -108,7 +113,7 @@ if btype == "Custom":
         name="Custom",
     )
 else:
-    spec = O.BatterySpec.from_type(btype)
+    spec, techs = S.resolve_battery(btype)
     sb.caption(
         f"{spec.duration_h:.0f} h · ${spec.capex_per_kw:.0f}/kW + ${spec.capex_per_kwh:.0f}/kWh · "
         f"{spec.round_trip_eff:.0%} round-trip · {spec.life_years}-yr life  \n"
@@ -229,11 +234,12 @@ if run:
             p_site_max=float(site_cap),
             p_total_max=float(total_mw),
             verbose=False,
+            techs=techs,
         )
-        sites = S.describe_sites(opt, inp, spec, cands)
+        sites = S.describe_sites(opt, inp, spec, cands, techs=techs)
         status.update(label=f"Done - {opt.solve_s:.0f}s solver time", state="complete")
     st.session_state["study"] = S.StudyResult(
-        scen, base, opt, cands, sites, S.summarize(base, opt, spec), inp, spec
+        scen, base, opt, cands, sites, S.summarize(base, opt, spec), inp, spec, techs
     )
 
 study = st.session_state.get("study")
@@ -331,6 +337,7 @@ else:
                     "name",
                     "bus",
                     "state",
+                    "tech",
                     "kv",
                     "power_MW",
                     "energy_MWh",
