@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
-from scipy.optimize import linprog
+from scipy.optimize import OptimizeResult, linprog
 
 import config as C
 import demand as D
@@ -584,16 +584,27 @@ def _solve_once(
 
     bounds = np.column_stack((lb, ub))
     t0 = time.time()
-    res = linprog(
-        cost / 1e3,
-        A_ub=Aub,
-        b_ub=bub,
-        A_eq=Aeq,
-        b_eq=beq,
-        bounds=bounds,
-        method="highs-ipm",
-        options=dict(time_limit=time_limit, presolve=True),
-    )
+    options = dict(time_limit=time_limit, presolve=True)
+    if K or T == 1:
+        res = linprog(cost / 1e3, A_ub=Aub, b_ub=bub, A_eq=Aeq, b_eq=beq,
+                      bounds=bounds, method="highs-ipm", options=options)
+    else:
+        # The original matrix stores dispatch, ties, and overloads in separate
+        # blocks. Collect the columns and inequality rows owned by each period.
+        columns = [
+            np.r_[vg(t):vg(t) + nb, vip(t):vip(t) + 2 * Q,
+                  off_ov + 2 * n_act * t:off_ov + 2 * n_act * (t + 1)]
+            for t in range(T)
+        ]
+        inequality_rows = [
+            np.r_[([t] if n_batt_rows else []),
+                  np.arange(n_batt_rows + 2 * n_act * t,
+                            n_batt_rows + 2 * n_act * (t + 1))].astype(int)
+            for t in range(T)
+        ]
+        res = _solve_independent_periods(
+            cost / 1e3, bounds, Aeq, beq, Aub, bub, columns, inequality_rows, time_limit
+        )
     dt = time.time() - t0
     return (
         res,
@@ -619,6 +630,32 @@ def _solve_once(
             n_act=n_act,
         ),
     )
+
+
+def _solve_independent_periods(cost, bounds, aeq, beq, aub, bub, columns, inequality_rows,
+                               time_limit):
+    """Without storage, the network, tie limits, and objective separate by period."""
+    result = OptimizeResult(status=0, fun=0.0, x=np.empty(len(cost)),
+                            eqlin=OptimizeResult(marginals=np.empty(len(beq))))
+    deadline = time.monotonic() + time_limit
+    buses = len(beq) // len(columns)
+    for t, (cols, limits) in enumerate(zip(columns, inequality_rows)):
+        rows = slice(t * buses, (t + 1) * buses)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return OptimizeResult(status=1, message="Time limit reached in baseline periods.")
+        current = linprog(
+            cost[cols], A_eq=aeq[rows][:, cols], b_eq=beq[rows], bounds=bounds[cols],
+            A_ub=aub[limits][:, cols] if len(limits) else None,
+            b_ub=bub[limits] if len(limits) else None,
+            method="highs-ds", options=dict(time_limit=remaining, presolve=True),
+        )
+        if current.status:
+            return current
+        result.x[cols] = current.x
+        result.fun += current.fun
+        result.eqlin.marginals[rows] = current.eqlin.marginals
+    return result
 
 
 def _mw_by_node(cand, Pk) -> dict:
